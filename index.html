@@ -1,38 +1,166 @@
-<!doctype html>
-<html lang="hu"><head>
+<!DOCTYPE html>
+<html lang="hu" data-theme="dark">
+<head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Comic Reader">
-<meta name="theme-color" content="#14141a">
+<meta name="theme-color" content="#121117">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="apple-touch-icon" href="icon-180.png">
-<link rel="icon" href="icon-192.png">
 <title>Comic Reader Pro</title>
+<link rel="icon" type="image/png" href="app-icon-64.png">
 <link rel="stylesheet" href="app.css">
-</head><body>
-<div id="lib">
-  <header>
-    <h1>Comic Reader Pro</h1>
-    <input id="q" type="search" placeholder="" autocomplete="off">
-    <label class="btn" id="addl"><input id="file" type="file" multiple accept=".cbz,.zip,.pdf,application/pdf,application/zip,application/vnd.comicbook+zip"><span id="addt"></span></label>
-  </header>
-  <div id="info"></div>
-  <div id="grid"></div>
-  <div id="empty"></div>
+<link rel="stylesheet" href="ios.css">
+</head>
+<body>
+<div id="app">
+  <nav id="nav">
+    <img class="logo" src="app-icon-128.png" alt="">
+    <button data-page="library" data-cmd="a.library"><span class="pill" data-icon="library"></span><span data-t="Könyvtár">Könyvtár</span></button>
+    <button data-page="collections" data-cmd="a.collections"><span class="pill" data-icon="collections"></span><span data-t="Gyűjtemények">Gyűjtemények</span></button>
+    <button data-page="quiz" data-cmd="a.quiz"><span class="pill" data-icon="quiz"></span><span data-t="Kvíz">Kvíz</span></button>
+    <button data-page="stats" data-cmd="a.stats"><span class="pill" data-icon="chart"></span><span data-t="Statisztika">Statisztika</span></button>
+    <button data-page="settings" data-cmd="a.settings"><span class="pill" data-icon="settings"></span><span data-t="Beállítások">Beállítások</span></button>
+  </nav>
+  <main id="main">
+    <section class="page" id="page-library">
+      <div class="head">
+        <div class="head-row" id="lib-head">
+          <h1 data-t="Könyvtár">Könyvtár</h1><span class="count" id="lib-count"></span>
+          <div class="spacer"></div>
+          <label class="search" id="lib-search-box"><span data-icon="search" data-size="18"></span>
+            <input id="lib-search" type="text" data-t-ph="Keresés cím vagy mappa szerint" autocomplete="off" spellcheck="false">
+            <button class="icon-btn clear" id="lib-search-clear" data-t-title="Törlés" style="width:26px;height:26px"><span data-icon="close" data-size="16"></span></button>
+          </label>
+          <select id="lib-sort" data-t-title="Rendezés">
+            <option value="title" data-t="Cím">Cím</option><option value="recent" data-t="Utoljára olvasott">Utoljára olvasott</option>
+            <option value="added" data-t="Hozzáadás ideje">Hozzáadás ideje</option><option value="progress" data-t="Haladás">Haladás</option>
+            <option value="size" data-t="Méret">Méret</option><option value="rating" data-t="Értékelés">Értékelés</option><option value="folder" data-t="Mappa">Mappa</option>
+          </select>
+          <button class="icon-btn" id="lib-pick" data-t-title="Mit olvassak?"><span data-icon="dice"></span></button>
+          <button class="icon-btn" id="lib-rescan" data-cmd="a.rescan" data-cmd-t="Újraolvasás most"><span data-icon="refresh"></span></button>
+          <button class="btn primary" id="lib-add"><span data-icon="add" data-size="18"></span><span data-t="Hozzáadás">Hozzáadás</span></button>
+        </div>
+        <div class="head-row selbar" id="lib-selbar">
+          <button class="icon-btn" id="sel-cancel" data-t-title="Mégse (Esc)"><span data-icon="close"></span></button>
+          <b id="sel-count"></b>
+          <span class="dim" data-t="Kattints a képregényekre a kijelöléshez.">Kattints a képregényekre a kijelöléshez.</span>
+          <div class="spacer"></div>
+          <button class="btn" id="sel-all"><span data-icon="check" data-size="18"></span><span data-t="Mind kijelölése">Mind kijelölése</span></button>
+          <button class="btn primary" id="sel-remove"><span data-icon="delete" data-size="18"></span><span data-t="Eltávolítás a könyvtárból">Eltávolítás a könyvtárból</span></button>
+        </div>
+        <div class="head-row">
+          <div class="chips" id="lib-filters"></div>
+          <div class="spacer"></div>
+          <span class="dim" id="lib-scan"></span>
+          <select id="lib-folder" data-t-title="Mappa"></select>
+        </div>
+      </div>
+      <div class="scroll" id="lib-scroll"></div>
+    </section>
+
+    <section class="page" id="page-collections">
+      <div class="head">
+        <div class="head-row" id="coll-head"></div>
+      </div>
+      <div class="scroll" id="coll-scroll"></div>
+    </section>
+
+    <section class="page" id="page-quiz">
+      <div class="head"><div class="head-row"><h1 data-t="Képregény-kvíz">Képregény-kvíz</h1><span class="count" id="quiz-count"></span></div></div>
+      <div class="scroll" id="quiz-scroll"></div>
+    </section>
+
+    <section class="page" id="page-stats">
+      <div class="head"><div class="head-row"><h1 data-t="Statisztika">Statisztika</h1></div></div>
+      <div class="scroll" id="stats-scroll"></div>
+    </section>
+
+    <section class="page" id="page-settings">
+      <div class="head"><div class="head-row"><h1 data-t="Beállítások">Beállítások</h1></div></div>
+      <div class="scroll" id="settings-scroll"></div>
+    </section>
+  </main>
 </div>
-<div id="rd" hidden>
-  <div id="stage"><img id="pg" alt=""><canvas id="cv" hidden></canvas></div>
-  <div id="bar" class="top">
-    <button id="back"></button><span id="ttl"></span><button id="rtl"></button>
+
+<div id="reader">
+  <div id="stage"></div>
+  <div id="vscroll"><div id="vcol"></div></div>
+  <div id="hl"></div>
+  <div id="loading"><div data-t="Megnyitás…">Megnyitás…</div></div>
+  <button class="navarrow l" id="arrow-l"><span data-icon="chevron_left"></span></button>
+  <button class="navarrow r" id="arrow-r"><span data-icon="chevron_right"></span></button>
+  <div class="zoompad">
+    <button id="zp-in" data-t-title="Nagyítás"><span data-icon="zoom_in"></span></button>
+    <button id="zp-out" data-t-title="Kicsinyítés"><span data-icon="zoom_out"></span></button>
+    <button id="zp-fit" data-t-title="Egész oldal"><span data-icon="fit_page"></span></button>
   </div>
-  <div id="bar2" class="bot"><button id="prev">‹</button><input id="sl" type="range" min="1" value="1"><span id="cnt"></span><button id="next">›</button></div>
-  <div id="busy" hidden></div>
+  <div id="minimap" data-t-title="Húzd a keretet a nagyított kép mozgatásához"><div class="mm"><img alt=""><div class="vp"></div></div></div>
+  <div id="loupe"></div>
+  <div id="zoomtip"></div>
+  <div class="bar top">
+    <button class="icon-btn" id="r-back" data-t-title="Vissza a könyvtárba (Esc)"><span data-icon="back"></span></button>
+    <div class="ttl"><b id="r-title"></b><span id="r-sub"></span></div>
+    <div class="zoombox">
+      <button class="icon-btn" id="r-zout" data-t-title="Kicsinyítés (−)"><span data-icon="zoom_out"></span></button>
+      <button class="pct" id="r-zoom">100%</button>
+      <button class="icon-btn" id="r-zin" data-t-title="Nagyítás (+)"><span data-icon="zoom_in"></span></button>
+    </div>
+    <button class="icon-btn" id="r-panels" data-t-title="Panelenkénti olvasás (P)"><span data-icon="panels"></span></button>
+    <button class="icon-btn" id="r-double" data-t-title="Két oldal egyszerre (D)"><span data-icon="two_pages"></span></button>
+    <button class="icon-btn" id="r-rotate" data-t-title="Forgatás (R)"><span data-icon="rotate"></span></button>
+    <button class="icon-btn hide-narrow" id="r-tune" data-t-title="Olvasási beállítások"><span data-icon="tune"></span></button>
+    <button class="icon-btn hide-narrow" id="r-bookmark" data-t-title="Könyvjelző (B) – jobb kattintás: lista"><span data-icon="bookmark_border"></span></button>
+    <button class="icon-btn hide-narrow" id="r-thumbs" data-t-title="Oldaláttekintő (T)"><span data-icon="grid"></span></button>
+    <button class="icon-btn" id="r-full" data-cmd="r.fullscreen" data-cmd-t="Teljes képernyő"><span data-icon="fullscreen"></span></button>
+    <button class="icon-btn" id="r-more" data-t-title="Továbbiak"><span data-icon="more"></span></button>
+  </div>
+  <div class="bar bottom">
+    <button class="icon-btn" id="r-prevc" data-t-title="Előző képregény"><span data-icon="skip_prev"></span></button>
+    <span class="pl" id="r-pl"></span>
+    <input class="slider" id="r-slider" type="range" min="0" max="1" value="0">
+    <button class="icon-btn" id="r-nextc" data-t-title="Következő képregény"><span data-icon="skip_next"></span></button>
+  </div>
+  <div id="endcard">
+    <h3 data-t="Elérted a képregény végét">Elérted a képregény végét</h3>
+    <div id="end-next"></div>
+    <div class="actions">
+      <button class="btn" id="end-stay" data-t="Maradok">Maradok</button>
+      <button class="btn" id="end-lib" data-t="Vissza a könyvtárba">Vissza a könyvtárba</button>
+      <button class="btn primary" id="end-open"><span data-icon="play" data-size="18"></span><span data-t="Következő megnyitása">Következő megnyitása</span></button>
+    </div>
+  </div>
+  <div id="thumbs">
+    <div class="th-head">
+      <button class="icon-btn" id="th-close" data-t-title="Bezárás (Esc)" style="color:#fff"><span data-icon="close"></span></button>
+      <b data-t="Oldalak">Oldalak</b><span class="spacer"></span>
+    </div>
+    <div class="th-grid" id="th-grid"></div>
+  </div>
 </div>
-<div id="toast" hidden></div>
+
+<div id="lock">
+  <div class="box">
+    <img src="app-icon-128.png" alt="" style="width:72px;height:72px;border-radius:18px">
+    <b style="font-size:20px">Comic Reader Pro</b>
+    <span class="dim" data-t="Add meg a PIN-kódot">Add meg a PIN-kódot</span>
+    <div class="dots" id="lock-dots"></div>
+    <div class="msg" id="lock-msg"></div>
+    <div class="pad" id="lock-pad"></div>
+  </div>
+</div>
+<div id="toasts"></div>
+
 <script src="jszip.min.js"></script>
-<script src="pdf.min.js"></script>
+<script src="backend.js"></script>
+<script src="i18n.js"></script>
+<script src="icons.js"></script>
+<script src="keys.js"></script>
+<script src="pdfbridge.js"></script>
 <script src="app.js"></script>
-</body></html>
+<script src="reader.js"></script>
+</body>
+</html>
