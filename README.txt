@@ -16,16 +16,6 @@ Követelmények
   - iOS / iPadOS 15 vagy újabb, Safari
   - egy ingyenes GitHub-fiók (a weboldal tárhelyének)
   - ~10-100 képregény ajánlott; nagy fájlok (több száz MB) lassabbak lehetnek
-
-Telepítés (minden Safariból megy, számítógép nem kell)
-  1. Pakold ki ezt a zipet (Fájlok alkalmazás). A fájlok mind egy szinten vannak - ez szándékos, mert az
-     iPad-es Safari nem tud mappát feltölteni a GitHubra.
-  2. github.com: Sign in -> New repository (pl. "kepregeny", Public) -> "uploading an existing file".
-  3. Húzd/válaszd be az összes kicsomagolt fájlt (az assets.pack is kell!), majd Commit changes.
-  4. Settings -> Pages -> Source: "Deploy from a branch" -> Branch: main, mappa: / (root) -> Save.
-  5. 1-2 perc múlva a cím: https://FELHASZNALONEV.github.io/kepregeny/ - nyisd meg Safariban.
-  6. Megosztás gomb -> "Főképernyőhöz adás". Innentől saját alkalmazásként indul, internet nélkül is.
-
 Használat
   - Első indításkor az oldal egyszer újratölt (ekkor települ az offline tár) - ez normális.
   - Hozzáadás -> Fájlok megnyitása...: válaszd ki a képregényeket (Fájlok / iCloud Drive / Letöltések).
@@ -36,9 +26,6 @@ Használat
     érdemes a főképernyős ikonról használni.
   - Biztonság: nincs internetes kérés az oldal betöltése után, a képregényfájlokból nem ír vissza semmit.
     Opcionális PIN-zár a Beállításokban.
-
-Ismert korlátok: valódi iPhone-on/iPaden nem tudtam kipróbálni, csak Chrome-ban szimuláltam; a nagyon
-nagy (500 MB feletti) archívumok memóriát igényelnek; az olvasó "teljes képernyő" gombja iOS-en rejtett.
 
 ENGLISH
 -------
@@ -54,16 +41,6 @@ Requirements
   - iOS / iPadOS 15 or newer, Safari
   - a free GitHub account (to host the web page)
   - designed for roughly 10-100 comics; very large files (hundreds of MB) may be slower
-
-Installation (all in Safari, no computer needed)
-  1. Unzip this file (Files app). All files are in one flat folder on purpose: Safari on iPad cannot upload
-     folders to GitHub.
-  2. github.com: Sign in -> New repository (e.g. "comics", Public) -> "uploading an existing file".
-  3. Add ALL unzipped files (assets.pack is required), then Commit changes.
-  4. Settings -> Pages -> Source: "Deploy from a branch" -> Branch: main, folder: / (root) -> Save.
-  5. After 1-2 minutes open https://USERNAME.github.io/comics/ in Safari.
-  6. Share button -> "Add to Home Screen". It then starts like an app and works offline.
-
 Usage
   - On the first start the page reloads once (the offline store is being installed) - this is normal.
   - Add -> Open files...: choose comics (Files / iCloud Drive / Downloads). A copy stays in the browser
@@ -73,10 +50,6 @@ Usage
     first. Use the app from the home-screen icon so iOS keeps its storage.
   - Security: after the page has loaded there are no internet requests; comic files are only read.
     Optional PIN lock in Settings.
-
-Known limits: not tested on a real iPhone/iPad (only simulated in Chrome); archives over ~500 MB need a lot
-of memory; the reader's "full screen" button is hidden on iOS.
-
 LICENCES / LICENCEK
 ===================
 Comic Reader Pro is our own work. It bundles: JSZip 3.10.1 (MIT, chosen from MIT/GPLv3 dual licence);
