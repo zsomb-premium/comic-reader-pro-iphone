@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="hu"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Comic Reader">
+<meta name="theme-color" content="#14141a">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<title>Comic Reader Pro</title>
+<link rel="stylesheet" href="app.css">
+</head><body>
+<div id="lib">
+  <header>
+    <h1>Comic Reader Pro</h1>
+    <input id="q" type="search" placeholder="" autocomplete="off">
+    <label class="btn" id="addl"><input id="file" type="file" multiple accept=".cbz,.zip,.pdf,application/pdf,application/zip,application/vnd.comicbook+zip"><span id="addt"></span></label>
+  </header>
+  <div id="info"></div>
+  <div id="grid"></div>
+  <div id="empty"></div>
+</div>
+<div id="rd" hidden>
+  <div id="stage"><img id="pg" alt=""><canvas id="cv" hidden></canvas></div>
+  <div id="bar" class="top">
+    <button id="back"></button><span id="ttl"></span><button id="rtl"></button>
+  </div>
+  <div id="bar2" class="bot"><button id="prev">‹</button><input id="sl" type="range" min="1" value="1"><span id="cnt"></span><button id="next">›</button></div>
+  <div id="busy" hidden></div>
+</div>
+<div id="toast" hidden></div>
+<script src="jszip.min.js"></script>
+<script src="pdf.min.js"></script>
+<script src="app.js"></script>
+</body></html>
