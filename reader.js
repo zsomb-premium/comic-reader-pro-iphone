@@ -19,21 +19,32 @@
 
   // ------------------------------------------------------------------ state
   let C = null, ctx = [], N = 0, rot = [], sizes = null;
-  const natural = new Map(), crops = new Map(), panelCache = new Map();
+  let typical = [1000, 1500];
+  const natural = new Map(), guess = new Map(), crops = new Map(), panelCache = new Map();
   let mode = 'ltr', spreads = [], spreadOf = [], cur = 0;
   let view = {s: 1, tx: 0, ty: 0};
   let spec = {mode: 'screen', z: 1};
   let sheets = new Map();
-  let panelMode = false, pList = null, pIdx = -1, pPage = -1, pStartAt = 'first', pSaved = 0;
+  // panel by panel: pList = the panels of the page (null: still looked for), pFree: 0 = the panel is on the screen, 1 = the reader moved or
+  // zoomed by hand, 2 = the whole page was asked for (the next step goes on from the panel in all three); pWish: a step asked for while
+  // the panels were looked for; hlQ: the four corners that are not darkened; hlHold: the pages are moving
+  let panelMode = false, pList = null, pIdx = -1, pPage = -1, pStartAt = 'first', pFree = 0, pWish = 0, hlQ = null, hlHold = false;
   let loupeOn = false, barsShown = true, fsChanged = 0, lastAct = 0;
   let seen = new Set(), secs = 0, pagesRead = 0;
 
   // ------------------------------------------------------------------ helpers
-  function pageUrl(n, max) {
-    const p = {id: C.id, n: n, r: rot[n] || 0};
+  /** The address of a page; v: which version of the file (another file can get the same name). */
+  function pageAddr(id, n, r, v, max, fit) {
+    const p = {id: id, n: n, r: r || 0};
+    if (v) p.v = v;
     if (max) p.max = max;
+    if (fit) p.fit = fit;
     return url('page', p);
   }
+  const pageUrl = (n, max, fit) => pageAddr(C.id, n, rot[n], C.v, max, fit);
+  /** A page of 3000 pixels in a window of 1000: the back end makes it as small as it is shown (0: as it is in the file). Unpacking, drawing and
+      moving it is several times quicker then. When it is zoomed the real one takes its place (see `sharpen`). */
+  const fitFor = need => { const f = Math.ceil(need); return C && C.fits && !panelMode && mode !== 'vertical' && !loupeOn && f > 200 && f <= 2000 ? f : 0; };
   // PDF pages (Windows version): drawn here with pdf.js (see pdfbridge.js) instead of coming from the back end
   function setSrc(img, n, max) {
     if (C && C.pdfjs && window.PDFB) {
@@ -47,12 +58,19 @@
     return C && C.pdfjs && window.PDFB ? window.PDFB.render(C.id, n, max, rot[n] || 0) : Promise.resolve(pageUrl(n, max));
   }
   function pdfMax(px) {
-    for (const b of [1600, 2400, 3400, 4800]) if (b >= px) return b;
-    return 4800;
+    const cap = A.memSide() || 1e9;  // memory limit: no bigger render than the window may hold
+    let best = 1600;
+    for (const b of [1600, 2400, 3400, 4800]) {
+      if (b > cap) break;
+      best = b;
+      if (b >= px) break;
+    }
+    return best;
   }
   function meta(n) {
     if (sizes && sizes.w[n] > 0) return [sizes.w[n], sizes.h[n]];
-    return natural.get(n + '_' + (rot[n] || 0)) || [1000, 1500];
+    const k = n + '_' + (rot[n] || 0);
+    return natural.get(k) || guess.get(k) || typical;              // (most pages of a comic have the same shape)
   }
   function cropOf(n) {
     if (!on('crop', false)) return FULL;
@@ -83,7 +101,8 @@
     const f = A.setting('fit', 'screen');
     return {mode: ['screen', 'width', 'height', 'original'].includes(f) ? f : 'screen', z: 1};
   }
-  const nextSpec = () => on('zoom_lock', false) ? Object.assign({}, spec) : defaultSpec();
+  const WHOLE = () => ({mode: 'screen', z: 1});
+  const nextSpec = () => panelMode ? WHOLE() : on('zoom_lock', false) ? Object.assign({}, spec) : defaultSpec();
   function activity() { lastAct = Date.now(); }
 
   // ------------------------------------------------------------------ spreads and geometry
@@ -110,7 +129,7 @@
     old.forEach(el => {
       const si = spreadOf[el._first];
       if (si !== undefined && el._sig === sigOf(si) && !sheets.has(si)) sheets.set(si, el);
-      else el.remove();
+      else dropSheet(el);
     });
   }
   function sigOf(si) {
@@ -159,42 +178,119 @@
   function pannable() { const g = curG(); return g.W * view.s > VW() + 1 || g.H * view.s > VH() + 1; }
 
   // ------------------------------------------------------------------ sheets (one per spread)
+  // Pages that are not in a sheet now but will probably be wanted soon stay here, unpacked (as many as the memory limit allows).
+  const pool = new Map();           // page_rotation -> Image
+  const poolSize = () => { const l = A.memLimit(); return !C || C.pdf ? 0 : l === 0 ? 8 : l < 1000 ? 0 : 3; };
+  const usable = img => img && !(img.complete && !img.naturalWidth);
+  function poolPut(k, img) {
+    if (!usable(img)) return;
+    pool.delete(k);
+    pool.set(k, img);
+    while (pool.size > poolSize()) pool.delete(pool.keys().next().value);
+  }
+  function poolTake(n) {
+    const k = n + '_' + (rot[n] || 0);
+    let img = pool.get(k);
+    pool.delete(k);
+    if (!img && prepared && prepared.id === C.id) { img = prepared.pages.get(k); prepared.pages.delete(k); }
+    return usable(img) ? img : null;
+  }
+  /** Loads a page in advance and unpacks it, too: turning to it then costs nothing. */
+  function preload(n) {
+    const k = n + '_' + (rot[n] || 0);
+    if (n < 0 || n >= N || pool.has(k) || poolSize() < 1 || Array.from(sheets.values()).some(el => Array.from(el.children).some(pg => pg._n === n))) return;
+    const i = new Image(), el = curEl(), need = el ? Math.max(0, ...Array.from(el.children).map(pg => pg._need || 0)) : 0;
+    i.decoding = 'async';
+    i._fit = spec.mode === 'custom' ? 0 : fitFor(need);
+    i.src = pageUrl(n, 0, i._fit);
+    poolPut(k, i);
+    unpack(i);
+  }
+  const unpack = img => { if (img.decode && !A.memLimit()) img.decode().catch(() => {}); };
+
   function makePage(n) {
     const pg = document.createElement('div');
     pg.className = 'pg';
-    pg.innerHTML = '<div class="spin"></div>';
-    const img = document.createElement('img');
+    const had = C.pdf ? null : poolTake(n), img = had || document.createElement('img');
+    const k = n + '_' + (rot[n] || 0);
+    if (!had) pg.innerHTML = '<div class="spin"></div>';
     img.alt = '';
     img.draggable = false;
     img.decoding = 'async';
-    img.style.visibility = 'hidden';
-    img.addEventListener('load', () => {
+    img.style.cssText = '';
+    const come = () => {
       img.style.visibility = '';
       const sp = pg.querySelector('.spin');
       if (sp) sp.remove();
-      const k = n + '_' + (rot[n] || 0);
-      if (!sizes && !natural.has(k) && img.naturalWidth) {
-        natural.set(k, [img.naturalWidth, img.naturalHeight]);
-        scheduleRelayout();
+      if (pg._pre) {  // it lies under the page; it goes when the page is really painted
+        const pre = pg._pre, drop = () => requestAnimationFrame(() => requestAnimationFrame(() => pre.remove()));
+        pg._pre = null;
+        if (img.decode) img.decode().then(drop, drop); else setTimeout(drop, 300);
       }
-    });
-    img.addEventListener('error', () => {
-      if (!img._retry) { img._retry = 1; setSrc(img, n, 20000); return; }
+      if (!sizes && !natural.has(k) && img.naturalWidth) {
+        const m = guess.get(k);
+        if (img._fit) guess.set(k, [img.naturalWidth * 3, img.naturalHeight * 3]);  // (maybe made smaller: only the shape is sure)
+        else natural.set(k, [img.naturalWidth, img.naturalHeight]);
+        if (img.naturalHeight > img.naturalWidth) typical = meta(n).slice();
+        if (!m || Math.abs(m[0] * img.naturalHeight / (m[1] * img.naturalWidth) - 1) > 0.004) scheduleRelayout();
+      }
+    };
+    if (had && had.complete) {
+      come();
+    } else {
+      img.style.visibility = 'hidden';
+    }
+    img.onload = come;
+    img.onerror = () => {
+      if (!img._retry) { img._retry = 1; img._fit = 0; setSrc(img, n, 20000); return; }
       const sp = pg.querySelector('.spin');
       if (sp) sp.remove();
       if (!pg.querySelector('.err')) pg.insertAdjacentHTML('beforeend', '<div class="err">' + esc(t('Ez az oldal nem jeleníthető meg.')) + '</div>');
-    });
+    };
     pg.appendChild(img);
     pg._img = img;
     pg._n = n;
-    pg._max = -1;
+    pg._key = k;
+    pg._max = had ? 0 : -1;
     return pg;
   }
+  /** The page is not there yet: something small and coarse at once (the cover is known already, other pages come small from the back end). */
+  function showSmall(pg) {
+    const n = pg._n, k = n + '_' + (rot[n] || 0);
+    if (pg._pre || (pg._img.complete && pg._img.naturalWidth) || (C.pdf && n > 0)) return;
+    let pre = prepared && prepared.id === C.id ? prepared.small.get(k) : null;
+    if (!usable(pre)) {
+      pre = new Image();
+      if (n === 0 && !rot[0] && C.cover && !C.coverPage) pre.src = url('cover', {id: C.id, k: C.cover});
+      else if (!C.pdf && !pg._img._fit) pre.src = url('preview', {id: C.id, n: n, r: rot[n] || 0, v: C.v});
+      else return;                                               // (a page made for the screen is there as soon as a small one)
+    }
+    pre.alt = '';
+    pre.className = 'pre';
+    pre.draggable = false;
+    const come = () => {
+      if (!C || pg._pre !== pre || !pre.naturalWidth) return;
+      const sp = pg.querySelector('.spin');
+      if (sp) sp.remove();
+      if (sizes || natural.has(k) || guess.has(k)) return;
+      guess.set(k, [pre.naturalWidth * 4, pre.naturalHeight * 4]);
+      const el = pg.parentNode;
+      if (el && el === curEl()) layNow();
+    };
+    pre.onload = come;
+    pre.onerror = () => { if (pg._pre === pre) pg._pre = null; pre.remove(); };
+    pg._pre = pre;
+    pg.insertBefore(pre, pg._img);
+    pre.style.cssText = pg._img.style.cssText;
+    pre.style.visibility = '';
+    if (pre.complete) come();
+  }
+
   function sheetFor(si) {
     let el = sheets.get(si);
     const sig = sigOf(si);
     if (el && el._sig === sig) { el._g = geom(si); return el; }
-    if (el) el.remove();
+    if (el) dropSheet(el);
     el = document.createElement('div');
     el.className = 'sheet';
     el._sig = sig;
@@ -205,10 +301,24 @@
     sheets.set(si, el);
     return el;
   }
+  /** A sheet goes; its pages may still be of use. */
+  function dropSheet(el) {
+    Array.from(el.children).forEach(pg => {
+      if (!pg._img || pg._max !== 0) return;
+      pg._img.onload = pg._img.onerror = null;
+      if (poolSize() > 0) { const k = pg._key; pg._img.remove(); poolPut(k, pg._img); }
+    });
+    el.remove();
+  }
   function place(el, v, off) {
     if (!el) return;
     const g = el._g;
     el.style.transform = off ? 'translate3d(' + off + 'px,0,0)' : '';
+    // while a page slides nothing changes inside it: then the browser has nothing to lay out
+    const same = v.tx + ' ' + v.ty + ' ' + v.s;
+    if (el._at === same && el._ag === g) return;
+    el._at = same;
+    el._ag = g;
     for (let i = 0; i < g.items.length; i++) {
       const it = g.items[i], pg = el.children[i];
       if (!pg) continue;
@@ -221,21 +331,70 @@
       im.height = ih + 'px';
       im.left = (-c[0] * iw) + 'px';
       im.top = (-c[1] * ih) + 'px';
+      if (pg._pre) { const q = pg._pre.style; q.width = im.width; q.height = im.height; q.left = im.left; q.top = im.top; }
       pg._need = Math.max(iw, ih) * dpr();
       if (pg._max === -1) {
         pg._max = C.pdf ? pdfMax(pg._need) : 0;
-        setSrc(pg._img, pg._n, pg._max);
+        pg._img._fit = C.pdf || spec.mode === 'original' ? 0 : fitFor(pg._need);
+        if (pg._img._fit) pg._img.src = pageUrl(pg._n, 0, pg._img._fit); else setSrc(pg._img, pg._n, pg._max);
       } else if (C.pdf && pdfMax(pg._need) > pg._max) {
         scheduleUpgrade();
+      } else if (pg._img._fit && pg._need > pg._img._fit * 1.12 && el === curEl()) {
+        if (pg._full && pg._full.complete && pg._full.naturalWidth) sharpen(pg); else scheduleUpgrade();
       }
     }
+  }
+  /** The page as it is in the file takes the place of the one that was made smaller. */
+  function sharpen(pg) {
+    const old = pg._img, img = pg._full || new Image(), k = pg._key;
+    if (!old || !old._fit || pg._sharp) return;
+    pg._full = img;
+    pg._sharp = true;
+    const go = () => {
+      pg._sharp = false;
+      if (pg._img !== old || !pg.isConnected || !img.naturalWidth) return;
+      img.onload = img.onerror = null;
+      img.alt = '';
+      img.draggable = false;
+      img.style.cssText = old.style.cssText;
+      img.style.visibility = '';
+      pg.appendChild(img);
+      pg._img = img;
+      pg._full = null;
+      if (!sizes) natural.set(k, [img.naturalWidth, img.naturalHeight]);
+      requestAnimationFrame(() => requestAnimationFrame(() => old.remove()));
+    };
+    const ready = () => { if (img.decode) img.decode().then(go, go); else go(); };
+    if (img.complete && img.naturalWidth) { ready(); return; }
+    img.onload = ready;
+    img.onerror = () => { pg._sharp = false; pg._full = null; };
+    if (!img.src) { img._fit = 0; img.src = pageUrl(pg._n, 0); }
+  }
+  /** When the reader stays on a page the big one is fetched, too: zooming in is sharp at once. */
+  let sharpTimer = 0;
+  function fetchSharp() {
+    clearTimeout(sharpTimer);
+    if (A.memLimit()) return;
+    const c = C, el = curEl();
+    sharpTimer = setTimeout(() => {
+      if (C !== c || curEl() !== el || !el || mode === 'vertical') return;
+      Array.from(el.children).forEach(pg => {
+        if (!pg._img || !pg._img._fit || pg._full) return;
+        const i = pg._full = new Image();
+        i.decoding = 'async';
+        i._fit = 0;
+        i.onload = () => { if (C === c && pg._full === i && curEl() === el && pg._need > pg._img._fit * 1.015) sharpen(pg); };  // (made a little too small)
+        i.src = pageUrl(pg._n, 0);
+      });
+    }, 700);
   }
   let upgradeTimer = null;
   function scheduleUpgrade() {
     clearTimeout(upgradeTimer);
     upgradeTimer = setTimeout(() => {
       const el = curEl();
-      if (!el || !C || !C.pdf) return;
+      if (!el || !C) return;
+      if (!C.pdf) { Array.from(el.children).forEach(pg => { if (pg._img && pg._img._fit && pg._need > pg._img._fit * 1.12) sharpen(pg); }); return; }
       Array.from(el.children).forEach(pg => {
         const want = pdfMax(pg._need || 0);
         if (want <= pg._max) return;
@@ -246,24 +405,51 @@
           pre.src = u;
         }, () => {});
       });
-    }, 260);
+    }, C && C.pdf ? 260 : 90);
   }
   function hideSheet(el) { if (el) { el.style.visibility = 'hidden'; el.style.transform = 'translate3d(-200000px,0,0)'; } }
   function visualDir(dir) { return mode === 'rtl' ? -dir : dir; }
+  // The page on the screen comes first: its neighbours are loaded when it is there (in a RAR every page has to be unpacked, and
+  // four of them at once would only make the first one late).
+  const sheetReady = el => !el || Array.from(el.children).every(pg => !pg._img || (pg._img.complete && pg._img.naturalWidth > 0) || pg.querySelector('.err'));
+  let neighborTimer = 0;
   function prepareNeighbors() {
     const keep = new Set([cur - 1, cur, cur + 1]);
-    sheets.forEach((el, si) => { if (!keep.has(si)) { el.remove(); sheets.delete(si); } });
+    sheets.forEach((el, si) => { if (!keep.has(si)) { sheets.delete(si); dropSheet(el); } });
+    clearTimeout(neighborTimer);
+    const el = curEl(), t0 = performance.now(), c = C;
+    const go = () => {
+      if (C !== c || curEl() !== el || mode === 'vertical') return;
+      if (!sheetReady(el) && performance.now() - t0 < 1500) { neighborTimer = setTimeout(go, 12); return; }
+      loadNeighbors();
+    };
+    go();
+  }
+  function loadNeighbors() {
     [cur - 1, cur + 1].forEach(si => {
       if (si < 0 || si >= spreads.length) return;
       const el = sheetFor(si);
-      el._nv = startView(si, false, nextSpec());
+      el._nv = entryView(si);
       place(el, el._nv, visualDir(si - cur) * (VW() + GAP));
       hideSheet(el);
     });
-    // warm the cache one step further
-    const ahead = spreads[cur + 2];
-    if (ahead && !C.pdf) ahead.forEach(n => { const i = new Image(); i.src = pageUrl(n, 0); });
+    preparePanels();
+    // when they are there they are unpacked, too, and then the ones after them (not with a small memory limit: every picture the window
+    // holds costs its decoded size)
+    const c = C, at = cur, t0 = performance.now();
+    const go = () => {
+      if (C !== c || cur !== at || mode === 'vertical') return;
+      const near = [cur + 1, cur - 1].map(si => sheets.get(si)).filter(Boolean);
+      if (!near.every(sheetReady) && performance.now() - t0 < 4000) { aheadPages = setTimeout(go, 30); return; }
+      near.forEach(el => Array.from(el.children).forEach(pg => { if (pg._img && pg._img.complete && pg._img.naturalWidth) unpack(pg._img); }));
+      const steps = poolSize() >= 6 ? 3 : poolSize() > 0 ? 2 : 0;
+      for (let d = 2; d <= steps; d++) (spreads[cur + d] || []).forEach(preload);
+      fetchSharp();
+    };
+    clearTimeout(aheadPages);
+    go();
   }
+  let aheadPages = 0;
 
   // ------------------------------------------------------------------ animation
   let anim = null;
@@ -289,10 +475,13 @@
     if (a.step) a.step(1);
     if (a.done) a.done();
   }
-  function animateView(to, dur) {
+  function animateView(to, dur, also) {
     const from = Object.assign({}, view);
     if (!on('animate', true)) dur = Math.min(dur, 90);
-    run(dur, e => setView({s: from.s + (to.s - from.s) * e, tx: from.tx + (to.tx - from.tx) * e, ty: from.ty + (to.ty - from.ty) * e}));
+    run(dur, e => {
+      if (also) also(e);
+      setView({s: from.s + (to.s - from.s) * e, tx: from.tx + (to.tx - from.tx) * e, ty: from.ty + (to.ty - from.ty) * e});
+    });
     if (anim) anim.target = to;
   }
   function fling(vx, vy) {
@@ -334,6 +523,7 @@
     clearTimeout(relayoutTimer);
     relayoutTimer = setTimeout(relayout, 40);
   }
+  function layNow() { clearTimeout(relayoutTimer); relayout(); }
   /** Rebuilds the layout (new sizes, window size, double-page mode) keeping the place. */
   function relayout() {
     if (!C) return;
@@ -352,7 +542,7 @@
       el.style.visibility = '';
       place(el, v, 0);
       view = v;
-      reloadPanels(pIdx);
+      reloadPanels();
     } else {
       el.style.visibility = '';
       setView(v);
@@ -375,18 +565,21 @@
     if (!opts.keepSpec) spec = nextSpec();
     cur = si;
     const el = sheetFor(si);
-    view = opts.view || startView(si, opts.fromEnd, spec);
-    if (opts.view) view = clampV(el._g, view);
+    view = opts.view ? clampV(el._g, opts.view) : startView(si, opts.fromEnd, spec);
+    if (panelMode && mode !== 'vertical') view = entryView(si, pStartAt);
     el.style.visibility = '';
     const animate = opts.anim && old && old !== el && Math.abs(si - oldSi) === 1 && on('animate', true);
+    place(el, view, animate ? visualDir(si - oldSi) * (VW() + GAP) + (opts.from || 0) : 0);
+    Array.from(el.children).forEach(pg => { if (pg._img && !(pg._img.complete && pg._img.naturalWidth)) showSmall(pg); });
     if (animate) {
       const vd = visualDir(si - oldSi), D = VW() + GAP, from = opts.from || 0;
       const dist = Math.abs(-vd * D - from) / D;
+      hlHold = panelMode;
       run(Math.max(110, 260 * dist), e => {
         const o = from + (-vd * D - from) * e;
         place(old, oldView, o);
         place(el, view, o + vd * D);
-      }, () => { hideSheet(old); place(el, view, 0); prepareNeighbors(); });
+      }, () => { hideSheet(old); place(el, view, 0); hlHold = false; updateHl(); prepareNeighbors(); });
     } else {
       if (old && old !== el) hideSheet(old);
       place(el, view, 0);
@@ -401,6 +594,7 @@
     const si = spreadOf[n];
     if (si === cur && !panelMode) return;
     pStartAt = 'first';
+    pWish = 0;
     show(si, {anim: Math.abs(si - cur) === 1});
   }
   function next(o) {
@@ -462,6 +656,7 @@
     const v = clampV(g, {s, tx: px - cx * s, ty: py - cy * s});
     const z = s / fitS(g, 'screen');
     spec = Math.abs(z - 1) < 0.01 ? {mode: 'screen', z: 1} : {mode: 'custom', z};
+    pFree = 1;
     if (animated) animateView(v, 170); else setView(v);
     tip(Math.round(z * 100) + '%');
   }
@@ -484,8 +679,9 @@
     const b = bounds(g, s);
     if (wasFullH) v.ty = b.y[1];
     if (wasFullW) v.tx = mode === 'rtl' ? b.x[0] : b.x[1];
-    pIdx = panelMode ? -1 : pIdx;
+    pFree = m === 'screen' ? 2 : 1;
     animateView(clampV(g, v), 220);
+    updateLabels();
     tip(FIT_NAMES[m] + ' · ' + Math.round(s / fitS(g, 'screen') * 100) + '%');
   }
   function updateZoomLabel() {
@@ -511,21 +707,30 @@
   }
 
   // ------------------------------------------------------------------ panels
+  // The back end gives the panels of a page only when they are certain; any other page is shown whole.
   function panelsFor(n) {
     const k = n + '_' + (rot[n] || 0) + '_' + mode;
-    if (!panelCache.has(k)) {
+    let p = panelCache.get(k);
+    if (!p) {
       const rtl = mode === 'rtl' ? 1 : 0, id = C.id;
-      const req = C.pdfjs && window.PDFB
-        ? window.PDFB.jpegBase64(id, n, 640, rot[n] || 0).then(data => api('panels', {id, n, rtl, data}))
-        : api('panels?id=' + id + '&n=' + n + '&rtl=' + rtl);
-      panelCache.set(k, req.then(r => r.panels || []).catch(() => []));
+      p = (C.pdfjs && window.PDFB
+        ? window.PDFB.panelPicture(id, n, rot[n] || 0).then(data => api('panels', {id, n, rtl, data}))
+        : api('panels?id=' + id + '&n=' + n + '&rtl=' + rtl)).then(r => r.panels || []).catch(() => []);
+      p.then(list => { p.list = list; });
+      panelCache.set(k, p);
     }
-    return panelCache.get(k);
+    return p;
   }
-  function panelRect(g, r) {
+  /** Places them on the page: [left, top, right, bottom] with q = x, y of the four corners (those of the box unless it is slanted). */
+  function panelsOn(g, list) {
     const it = g.items[0], c = it.c;
-    const f = (v, a, b) => clamp((v - a) / (b - a), 0, 1);
-    return [it.x + f(r[0], c[0], c[2]) * it.w, f(r[1], c[1], c[3]) * it.h, it.x + f(r[2], c[0], c[2]) * it.w, f(r[3], c[1], c[3]) * it.h];
+    const X = v => it.x + clamp((v - c[0]) / (c[2] - c[0]), 0, 1) * it.w, Y = v => clamp((v - c[1]) / (c[3] - c[1]), 0, 1) * it.h;
+    const out = list.map(r => {
+      const p = [X(r[0]), Y(r[1]), X(r[2]), Y(r[3])];
+      p.q = r.length < 12 ? [p[0], p[1], p[2], p[1], p[2], p[3], p[0], p[3]] : r.slice(4, 12).map((v, i) => i % 2 ? Y(v) : X(v));
+      return p;
+    }).filter(p => p[2] - p[0] > 2 && p[3] - p[1] > 2);
+    return out.length === 1 && (out[0][2] - out[0][0]) * (out[0][3] - out[0][1]) > g.W * g.H * 0.8 ? [] : out;
   }
   function panelView(g, rc) {
     const W = VW(), H = VH(), m = 0.035, rw = rc[2] - rc[0], rh = rc[3] - rc[1];
@@ -533,71 +738,112 @@
     s = clamp(s, fitS(g, 'screen'), maxS(g));
     return {s, tx: W / 2 - (rc[0] + rw / 2) * s, ty: H / 2 - (rc[1] + rh / 2) * s};
   }
-  async function loadPanels(at) {
-    const n = spreads[cur][0];
+  /** Where a page begins: at its first (last) panel when these are known already, else the whole page. */
+  function entryView(si, at) {
+    if (panelMode) {
+      const p = panelCache.get(spreads[si][0] + '_' + (rot[spreads[si][0]] || 0) + '_' + mode), g = geom(si), v = p && p.list ? panelsOn(g, p.list) : [];
+      if (v.length) return panelView(g, v[(at || (si < cur ? 'last' : 'first')) === 'last' ? v.length - 1 : 0]);
+    }
+    return startView(si, false, nextSpec());
+  }
+  const guided = () => panelMode && mode !== 'vertical' && !!pList && pIdx >= 0 && pIdx < pList.length && !pFree;
+
+  function loadPanels(at) {
+    const n = spreads[cur][0], p = panelsFor(n);
     pPage = n;
     pList = null;
     pIdx = -1;
+    pFree = pWish = 0;
+    if (p.list) { havePanels(p.list, at, true); return; }
     updateHl();
     updateLabels();
-    const list = await panelsFor(n);
-    if (!panelMode || !C || mode === 'vertical' || !spreads[cur] || spreads[cur][0] !== n) return;
-    const g = curG();
-    pList = list.map(r => panelRect(g, r)).filter(rc => rc[2] - rc[0] > 2 && rc[3] - rc[1] > 2);
-    if (pList.length === 1) {
-      const rc = pList[0];
-      if ((rc[2] - rc[0]) * (rc[3] - rc[1]) > g.W * g.H * 0.8) pList = [];
-    }
-    if (!pList.length) { pIdx = -1; updateLabels(); updateHl(); return; }
-    if (G) { updateLabels(); return; }
-    setTimeout(() => {
-      if (!panelMode || !C || pPage !== n || G) return;
-      goPanel(at === 'last' ? pList.length - 1 : 0);
-    }, at === 'last' ? 0 : 160);
+    p.then(list => { if (panelMode && C && mode !== 'vertical' && spreads[cur] && spreads[cur][0] === n && pPage === n && pList === null) havePanels(list, at, false); });
   }
-  function reloadPanels(idx) {
+  /** known: they were there before the page, which begins at the panel then; else it glides there from the whole page. */
+  function havePanels(list, at, known) {
+    const wish = pWish;
+    pWish = 0;
+    pList = panelsOn(curG(), list);
+    preparePanels();
+    if (!pList.length) {
+      updateHl();
+      updateLabels();
+      if (wish > 0) panelNext(); else if (wish < 0) panelPrev();
+      return;
+    }
+    if (wish < 0) { panelPrev(); return; }
+    const i = at === 'last' ? pList.length - 1 : 0;
+    if (known) { pIdx = i; hlQ = pList[i].q; updateHl(); updateLabels(); return; }
+    updateLabels();
+    const glide = () => {
+      if (!panelMode || !C || pPage !== spreads[cur][0] || !pList || pIdx >= 0 || G) return;
+      if (anim) setTimeout(glide, 20); else goPanel(i);           // when the page has stopped
+    };
+    glide();
+  }
+  /** The panels of the next page are looked for in advance. */
+  let aheadTimer = 0;
+  function preparePanels() {
+    clearTimeout(aheadTimer);
+    if (!panelMode || mode === 'vertical' || !pList) return;
+    aheadTimer = setTimeout(() => {
+      const si = cur + 1;
+      if (!C || !panelMode || mode === 'vertical' || si >= spreads.length) return;
+      panelsFor(spreads[si][0]).then(() => {
+        const el = sheets.get(si);
+        if (C && panelMode && si === cur + 1 && el && el.style.visibility === 'hidden') { el._nv = entryView(si); place(el, el._nv, 0); hideSheet(el); }
+      });
+    }, 120);
+  }
+  /** The page was laid out again (other sizes). */
+  function reloadPanels() {
     const n = spreads[cur][0];
     panelsFor(n).then(list => {
-      if (!panelMode || !C || spreads[cur][0] !== n) return;
-      const g = curG();
-      pList = list.map(r => panelRect(g, r)).filter(rc => rc[2] - rc[0] > 2 && rc[3] - rc[1] > 2);
-      if (idx >= 0 && idx < pList.length) goPanel(idx, true);
+      if (!panelMode || !C || mode === 'vertical' || spreads[cur][0] !== n || !pList) return;
+      pList = panelsOn(curG(), list);
+      if (guided()) goPanel(pIdx, true);
       else updateHl();
     });
   }
   function goPanel(i, instant) {
+    const g = curG(), to = panelView(g, pList[i]), q = pList[i].q;
+    const l = -view.tx / view.s, t = -view.ty / view.s, r = l + VW() / view.s, b = t + VH() / view.s;
+    const from = guided() && hlQ ? hlQ : [l, t, r, t, r, b, l, b];     // from the whole page: the frame begins at the edges of the screen
     pIdx = i;
-    const g = curG();
-    const v = i < 0 ? startView(cur, false, {mode: 'screen', z: 1}) : panelView(g, pList[i]);
-    if (instant) setView(v); else animateView(v, 330);
+    pFree = 0;
     updateLabels();
+    if (instant) { hlQ = q; setView(to); return; }
+    hlQ = from;
+    animateView(to, 330, e => { hlQ = q.map((v, k) => from[k] + (v - from[k]) * e); });
   }
   function panelNext() {
+    if (pList === null && !pWish) { pWish = 1; return; }          // (the second step does not wait for them)
     if (pList && pIdx < pList.length - 1) return goPanel(pIdx + 1);
     if (cur < spreads.length - 1) { pStartAt = 'first'; show(cur + 1, {anim: true}); } else endReached();
   }
   function panelPrev() {
+    if (pList === null && !pWish) { pWish = -1; return; }
     if (pList && pIdx > 0) return goPanel(pIdx - 1);
     if (cur > 0) { pStartAt = 'last'; show(cur - 1, {anim: true}); } else toast(t('Ez az első oldal'), 1200);
   }
+  function wholePage() {
+    pFree = 2;
+    animateView(startView(cur, false, WHOLE()), 330);
+    updateLabels();
+  }
   function updateHl() {
-    const showIt = panelMode && mode !== 'vertical' && pList && pIdx >= 0 && pList[pIdx] && on('panel_dim', true);
-    hl.classList.toggle('on', !!showIt);
+    const showIt = guided() && !!hlQ && !hlHold && on('panel_dim', true);
+    hl.classList.toggle('on', showIt);
     if (!showIt) return;
-    const rc = pList[pIdx];
-    const x0 = view.tx + rc[0] * view.s, y0 = view.ty + rc[1] * view.s;
-    hl.style.left = x0 + 'px';
-    hl.style.top = y0 + 'px';
-    hl.style.width = (rc[2] - rc[0]) * view.s + 'px';
-    hl.style.height = (rc[3] - rc[1]) * view.s + 'px';
-    hl.style.boxShadow = '0 0 0 200vmax rgba(0,0,0,.72)';
+    const p = [0, 2, 4, 6, 0].map(i => (view.tx + hlQ[i] * view.s).toFixed(1) + 'px ' + (view.ty + hlQ[i + 1] * view.s).toFixed(1) + 'px');
+    hl.style.webkitClipPath = hl.style.clipPath = 'polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, ' + p.join(', ') + ')';
   }
   function togglePanels(v) {
     if (mode === 'vertical') { toast(t('Függőleges (webtoon) módban nincs panelenkénti olvasás')); return; }
     panelMode = v === undefined ? !panelMode : v;
     A.putSetting('panels', panelMode);
     const first = curPage();
-    pList = null; pIdx = -1;
+    pList = null; pIdx = -1; pFree = pWish = 0; pStartAt = 'first';
     buildSpreads();
     cur = spreadOf[first];
     show(cur, {anim: false});
@@ -615,7 +861,7 @@
     $('#r-pl').textContent = (a === b ? (a + 1) : (a + 1) + '–' + (b + 1)) + ' / ' + N;
     $('#r-title').textContent = C.title;
     let sub = tf('%1$d. oldal / %2$d', a + 1, N) + ' · ' + t(C.type || '') + ' · ' + ({ltr: t('balról jobbra'), rtl: t('jobbról balra'), vertical: t('függőleges')})[mode];
-    if (panelMode && mode !== 'vertical') sub += ' · ' + (pList === null ? t('panelek keresése…') : !pList.length ? t('nincs külön panel') : pIdx < 0 ? t('egész oldal') : tf('%1$d/%2$d. panel', pIdx + 1, pList.length));
+    if (panelMode && mode !== 'vertical') sub += ' · ' + (pList === null ? t('panelek keresése…') : !pList.length || pIdx < 0 || pFree === 2 ? t('egész oldal') : tf('%1$d/%2$d. panel', pIdx + 1, pList.length));
     $('#r-sub').textContent = sub;
     slider.max = Math.max(1, N - 1);
     slider.value = a;
@@ -693,6 +939,7 @@
       if (G && G.type === 'slide') snapSlide(true);
       const pts = Array.from(P.values());
       G = {type: 'pinch', d0: Math.max(10, dist(pts[0], pts[1])), m0: mid(pts[0], pts[1]), v0: Object.assign({}, view)};
+      pFree = pFree || 1;
     }
   });
   stage.addEventListener('pointermove', e => {
@@ -721,12 +968,15 @@
       clearTimeout(G.lp);
       const b = bounds(curG(), view.s);
       const panX = b.x[0] < b.x[1] - 1, panY = b.y[0] < b.y[1] - 1;
-      if (panX || (panY && Math.abs(dy) > Math.abs(dx))) G.type = 'pan';
+      if (guided() && G.kind !== 'mouse') G.type = 'guide';
+      else if (panX || (panY && Math.abs(dy) > Math.abs(dx))) G.type = 'pan';
       else if (Math.abs(dx) >= Math.abs(dy) * 0.8) G.type = 'slide';
       else G.type = 'pan';
       G.v0 = Object.assign({}, view);
+      if (G.type === 'pan') pFree = pFree || 1;
       stage.classList.add('grabbing');
     }
+    if (G.type === 'guide') setView({s: view.s, tx: G.v0.tx + dx, ty: G.v0.ty + dy});     // follows the finger; then the next panel, or back
     if (G.type === 'pan') {
       const b = bounds(curG(), view.s);
       let tx = G.v0.tx + dx, ty = G.v0.ty + dy;
@@ -757,9 +1007,15 @@
     stage.classList.remove('grabbing');
     if (g0.type === 'loupe') { loupe.classList.remove('on'); return; }
     if (g0.type === 'done') return;
-    if (cancelled) { if (g0.type === 'slide') snapSlide(); else if (g0.type === 'pan') settle(); return; }
+    if (cancelled) { if (g0.type === 'slide') snapSlide(); else if (g0.type === 'pan') settle(); else if (g0.type === 'guide') goPanel(pIdx); return; }
     if (g0.type === 'pending') { tap(e.clientX, e.clientY, e.pointerType); return; }
     const vel = velocity(g0.samples);
+    if (g0.type === 'guide') {
+      const dx = e.clientX - g0.sx, dy = e.clientY - g0.sy, at = cur, i = pIdx;
+      if (Math.abs(dx) > Math.abs(dy) && (Math.abs(dx) > VW() * 0.18 || (Math.abs(vel.x) > 0.35 && Math.sign(vel.x) === Math.sign(dx)))) turnVisual(dx < 0 ? 1 : -1);
+      if (cur === at && pIdx === i) goPanel(i);
+      return;
+    }
     if (g0.type === 'pan') {
       if (!g0.fromPinch && Math.abs(g0.over || 0) > VW() * 0.16) { turnVisual(g0.over > 0 ? -1 : 1); return; }
       const b = bounds(curG(), view.s);
@@ -803,7 +1059,7 @@
     [cur - 1, cur + 1].forEach(si => { if (si !== nsi) hideSheet(sheets.get(si)); });
     if (has) {
       const el = sheetFor(nsi);
-      if (!el._nv) el._nv = startView(nsi, false, nextSpec());
+      if (!el._nv) el._nv = entryView(nsi);
       el.style.visibility = '';
       place(el, el._nv, off + vd * D);
     }
@@ -860,10 +1116,10 @@
   }
   function doubleTap(x, y) {
     if (panelMode && pList && pList.length) {
-      if (pIdx >= 0) { pSaved = pIdx; goPanel(-1); return; }
+      if (guided()) { wholePage(); return; }
       const cx = (x - view.tx) / view.s, cy = (y - view.ty) / view.s;
-      let i = pList.findIndex(r => cx >= r[0] && cx <= r[2] && cy >= r[1] && cy <= r[3]);
-      goPanel(i >= 0 ? i : pSaved || 0);
+      const i = pList.findIndex(r => cx >= r[0] && cx <= r[2] && cy >= r[1] && cy <= r[3]);
+      goPanel(i >= 0 ? i : Math.max(0, pIdx));
       return;
     }
     const g = curG();
@@ -890,7 +1146,7 @@
     if (now - wheelLast > 400) wheelAcc = 0;
     wheelLast = now;
     if (anim && !anim.step) stopAnim();
-    const b = bounds(curG(), view.s);
+    const b = guided() ? {x: [view.tx, view.tx], y: [view.ty, view.ty]} : bounds(curG(), view.s);      // panel by panel: no scrolling, the next panel
     const tx = clamp(view.tx - dx, b.x[0], b.x[1]), ty = clamp(view.ty - dy, b.y[0], b.y[1]);
     if (Math.abs(tx - view.tx) > 0.1 || Math.abs(ty - view.ty) > 0.1) {
       stopAnim();
@@ -942,16 +1198,16 @@
 
   // ------------------------------------------------------------------ loupe and minimap
   function showLoupe(x, y, kind) {
-    let target = null, box = null;
+    let target = null;
     const cands = mode === 'vertical' ? $$('.vt', vcol) : (curEl() ? Array.from(curEl().children) : []);
     for (const pg of cands) {
       const r = pg.getBoundingClientRect();
-      if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) { box = r; target = pg.querySelector('img'); break; }
+      if (x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) { target = pg.querySelector('img'); break; }
     }
     if (!target || !target.complete || !target.naturalWidth) { loupe.classList.remove('on'); return; }
     const r = target.getBoundingClientRect();
     const f = parseFloat(A.setting('loupe_zoom', '2.5')) || 2.5, size = 230;
-    loupe.style.backgroundImage = 'url("' + (target.currentSrc || target.src) + '")';
+    loupe.style.backgroundImage = 'url("' + ((!window.CRP_IOS && target.currentSrc) || target.src) + '")';
     loupe.style.backgroundSize = r.width * f + 'px ' + r.height * f + 'px';
     loupe.style.backgroundPosition = (size / 2 - (x - r.left) * f) + 'px ' + (size / 2 - (y - r.top) * f) + 'px';
     const oy = kind === 'mouse' ? 0 : -150;
@@ -961,6 +1217,7 @@
   }
   function toggleLoupe(v) {
     loupeOn = v === undefined ? !loupeOn : v;
+    if (loupeOn && curEl()) Array.from(curEl().children).forEach(pg => { if (pg._img && pg._img._fit) sharpen(pg); });
     if (!loupeOn) loupe.classList.remove('on');
     toast(loupeOn ? t('Nagyító bekapcsolva – vidd az egeret (vagy húzd az ujjad) a kép fölé. Kikapcsolás: M') : t('Nagyító kikapcsolva'), 1800);
   }
@@ -1797,7 +2054,7 @@
       if (dbl !== wasDouble || (dbl && !wasDouble)) { buildSpreads(); cur = spreadOf[first]; }
       const el = sheetFor(cur);
       el.style.visibility = '';
-      if (panelMode && pList && pIdx >= 0) { place(el, view, 0); goPanel(pIdx, true); }
+      if (guided()) { place(el, view, 0); goPanel(pIdx, true); }
       else {
         const s = specS(el._g, spec);
         const fx = (VW() / 2 - view.tx) / (g.W * view.s), fy = (VH() / 2 - view.ty) / (g.H * view.s);
@@ -1810,12 +2067,96 @@
 
   // ------------------------------------------------------------------ open / close
   let opening = 0;
+
+  // The library behind the reader is not drawn at all: with a screen full of covers under it every single picture on the screen costs
+  // the browser two to three times as much, and the first page appears later.
+  let hadFocus = null;
+  function behind(hidden) {
+    if (hidden === document.body.classList.contains('reading')) return;
+    if (hidden) hadFocus = document.activeElement;
+    document.body.classList.toggle('reading', hidden);
+    if (!hidden && hadFocus && hadFocus.isConnected && hadFocus !== document.body && !document.activeElement.closest('.dialog, .menu')) hadFocus.focus({preventScroll: true});
+    if (!hidden) hadFocus = null;
+  }
+  const leaveReader = () => { R.classList.remove('on'); behind(false); };
+
+  // ---- made ready before the click
+  // The pointer rests on a cover, or a finger has just come down on it: the comic is opened in the back end and its page loaded and
+  // unpacked here, so that the click only has to show it. (An answer that is not needed costs nothing: the comic stays in the memory for a
+  // while, and then it is given up.)
+  const ready = new Map();          // id -> what is ready of this comic
+  let prepared = null;              // that of the open comic
+  function pagesAtStart(n, count) {
+    const d = A.setting('double', 'auto');
+    if (count < 2 || on('panels', false) || !(d === 'always' || (d === 'auto' && innerWidth > innerHeight * 1.1))) return [n];
+    const alone = on('cover_alone', true) ? 1 : 0, first = n < alone ? 0 : n - ((n - alone) % 2);
+    return n < alone ? [0] : [first, first + 1].filter(x => x < count).sort((a, b) => (a === n ? -1 : b === n ? 1 : a - b));
+  }
+  /** How big the pages will be shown (a usual page is 1.53 times as high as it is wide), see `fitFor`. */
+  function fitAtStart(n, count) {
+    const f = A.setting('fit', 'screen'), W = innerWidth / pagesAtStart(n, count).length, H = innerHeight;
+    if (f === 'original' || on('panels', false)) return 0;
+    const need = Math.ceil((f === 'width' ? W * 1.55 : f === 'height' ? H : Math.min(H, W * 1.55)) * dpr());
+    return need > 200 && need <= 2000 ? need : 0;
+  }
+  function prepare(c) {
+    if (C || opening && R.classList.contains('on') || !c || document.hidden) return;
+    const had = ready.get(c.id);
+    if (had && Date.now() - had.at < 120000) return;
+    const p = {id: c.id, at: Date.now(), w: null, pages: new Map(), small: new Map()};
+    ready.delete(c.id);
+    ready.set(c.id, p);
+    while (ready.size > (A.memLimit() ? 1 : 3)) ready.delete(ready.keys().next().value);
+    api('warm', {id: c.id}).then(w => {
+      p.w = w;
+      if (ready.get(c.id) !== p && prepared !== p || w.pdf || !w.pages || dirOf(c) === 'vertical') return;
+      const fit = w.fits ? fitAtStart(w.page, w.pages) : 0;
+      if (w.page > 0 && !fit) {
+        const k = w.page + '_' + (w.rot[w.page] || 0), i = new Image();
+        i.src = url('preview', {id: c.id, n: w.page, r: w.rot[w.page] || 0, v: w.v});
+        p.small.set(k, i);
+      }
+      pagesAtStart(w.page, w.pages).forEach(n => {
+        const i = new Image();
+        i.decoding = 'async';
+        i._fit = fit;
+        i.src = pageAddr(c.id, n, w.rot[n], w.v, 0, fit);
+        p.pages.set(n + '_' + (w.rot[n] || 0), i);
+        unpack(i);
+      });
+    }).catch(() => { if (ready.get(c.id) === p) ready.delete(c.id); });
+  }
+  // Which comic it will be: a finger or a button that comes down, or the mouse resting for a moment.
+  (function foresee() {
+    const comicAt = e => { const el = e.target && e.target.closest ? e.target.closest('[data-comic]') : null; return el ? A.state.byId.get(Number(el.dataset.comic)) : null; };
+    let timer = 0, over = null;
+    document.addEventListener('pointerdown', e => {
+      if (e.button > 0 || A.state.selecting) return;
+      clearTimeout(timer);
+      const c = comicAt(e);
+      if (!c) return;
+      if (e.pointerType !== 'touch') prepare(c); else timer = setTimeout(() => prepare(c), 45);        // (a finger may only want to scroll: it shows in a moment)
+    }, {capture: true, passive: true});
+    document.addEventListener('pointercancel', () => clearTimeout(timer), {capture: true, passive: true});
+    document.addEventListener('pointerover', e => {
+      if (e.pointerType !== 'mouse' || C || A.state.selecting) return;
+      const c = comicAt(e);
+      if (c === over) return;
+      over = c;
+      clearTimeout(timer);
+      if (c) timer = setTimeout(() => prepare(c), 90);
+    }, {passive: true});
+    // the keyboard: the card that has the focus
+    document.addEventListener('focusin', e => { const c = comicAt(e); clearTimeout(timer); if (c && !C && !A.state.selecting) timer = setTimeout(() => prepare(c), 200); });
+  })();
+
   async function open(c, context, fromStart) {
     const token = ++opening;
     if (C) await closeQuiet();
     ctx = (context && context.length ? context : [c]).slice();
     if (!ctx.some(x => x.id === c.id)) ctx.unshift(c);
     R.classList.add('on');
+    behind(true);
     R.classList.remove('hidebars', 'peek');
     barsShown = true;
     $('#loading').classList.add('on');
@@ -1824,41 +2165,50 @@
     $('#r-title').textContent = c.title;
     $('#r-sub').textContent = t('Megnyitás…');
     applyLook();
+    prepared = ready.get(c.id) || null;
+    ready.clear();
     let o;
     try {
       o = await api('open', {id: c.id});
       if (fromStart && (o.page > 0 || o.finished)) Object.assign(o, await api('comic', {id: c.id, restart: true}));
     } catch (e) {
       $('#loading').classList.remove('on');
-      if (token === opening) { R.classList.remove('on'); fail(e); }
+      if (token === opening) { prepared = null; leaveReader(); fail(e); }
       return;
     }
+    if (prepared && prepared.w && prepared.w.v !== o.v) prepared = null;        // the file was replaced meanwhile
+    if (o.cover === undefined && c.cover) o.cover = c.cover;
     if (token !== opening) return;
     if (o.pdfjs) {
       try {
         if (!window.PDFB) throw new Error(t('Hibás vagy nem támogatott PDF fájl'));
-        const info = await window.PDFB.open(o, {url, api});
+        const info = await window.PDFB.open(o, {url, api}, o.finished && !fromStart ? 0 : o.page || 0, all => {
+          if (C !== o) return;
+          sizes = all;
+          if (mode === 'vertical') vApplySizes(); else relayout();
+        });
         o.pages = info.pages;
         o.rot = info.rot;
         o.sizes = info.sizes;
         if (o.page >= info.pages) o.page = 0;
       } catch (e) {
         $('#loading').classList.remove('on');
-        if (token === opening) { R.classList.remove('on'); api('close', {id: c.id}).catch(() => {}); fail(new Error(t(e.message))); }
+        if (token === opening) { leaveReader(); api('close', {id: c.id}).catch(() => {}); fail(new Error(t(e.message))); }
         return;
       }
       if (token !== opening) { window.PDFB.close(c.id); return; }
-      if (!o.pages) { $('#loading').classList.remove('on'); R.classList.remove('on'); fail(new Error(t('A fájlban nem található megjeleníthető kép.'))); return; }
+      if (!o.pages) { $('#loading').classList.remove('on'); leaveReader(); fail(new Error(t('A fájlban nem található megjeleníthető kép.'))); return; }
     }
     C = o;
     N = o.pages;
     rot = o.rot && o.rot.length === N ? o.rot.slice() : new Array(N).fill(0);
     sizes = o.pdfjs ? o.sizes : null;
-    natural.clear(); crops.clear(); panelCache.clear();
+    typical = [1000, 1500];
+    natural.clear(); guess.clear(); crops.clear(); panelCache.clear(); pool.clear();
     seen = new Set(); secs = 0; pagesRead = 0;
     mode = dirOf(o);
     panelMode = on('panels', false) && mode !== 'vertical';
-    pList = null; pIdx = -1; pStartAt = 'first';
+    pList = null; pIdx = -1; pFree = pWish = 0; pStartAt = 'first'; hlHold = false;
     spec = defaultSpec();
     vZoom = 1;
     loupeOn = false;
@@ -1881,12 +2231,22 @@
     activity();
     updateLabels();
     setTimeout(() => { if (C === o && barsShown && !document.querySelector('#reader .bar:hover') && !document.querySelector('.menu')) toggleBars(false); }, 2600);
-    api('sizes?id=' + o.id).then(r => {
+    // the sizes of all pages: when the first page is on the screen (vertical reading needs them for its layout at once)
+    const askSizes = () => api('sizes?id=' + o.id).then(r => {
       if (C !== o) return;
       sizes = r;
       if (mode === 'vertical') vApplySizes();
       else relayout();
     }).catch(() => {});
+    if (!o.pdfjs) {
+      const t0 = performance.now();
+      const later = () => {
+        if (C !== o) return;
+        if (mode === 'vertical' || sheetReady(curEl()) || performance.now() - t0 > 1500) askSizes();
+        else setTimeout(later, 15);
+      };
+      later();
+    }
     A.updateComic(o.id, {lastRead: Date.now()});
   }
   async function closeQuiet() {
@@ -1895,6 +2255,9 @@
     saveProgress(true);
     flushLog();
     C = null;
+    prepared = null;
+    clearTimeout(aheadPages);
+    pool.clear();
     stopAnim();
     stopKeyPan();
     G = null;
@@ -1913,15 +2276,16 @@
     await api('close', {id: c.id}).catch(() => {});
   }
   async function close() {
-    if (!C) { R.classList.remove('on'); return; }
+    if (!C) { leaveReader(); return; }
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     const p = closeQuiet();
     R.classList.remove('on', 'peek');
+    behind(false);
     vs.classList.remove('on');
     stage.style.display = '';
     await p;
     A.load().catch(fail);
   }
 
-  window.Reader = {open, close, isOpen: () => !!C};
+  window.Reader = {open, close, prepare, isOpen: () => !!C};
 })();

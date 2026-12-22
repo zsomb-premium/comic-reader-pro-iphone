@@ -1,5 +1,30 @@
 /* Comic Reader Pro – desktop UI: library, collections, statistics, settings. */
 'use strict';
+// Colour emoji: where the system cannot draw them (Windows 7; Linux without an emoji font) the small built-in
+// pictures of emoji.js are used instead of empty boxes. (window.CRP_EMOJI = 'img' forces them, for tests.)
+(function () {
+  function colourEmoji() {
+    try {
+      const c = document.createElement('canvas');
+      c.width = c.height = 40;
+      const x = c.getContext('2d', {willReadFrequently: true});
+      if (!x) return true;
+      x.textBaseline = 'top';
+      x.font = '32px sans-serif';
+      x.fillText('\u{1F9D0}', 2, 2);     // monocle face (Unicode 10): a late emoji that old systems lack
+      const d = x.getImageData(0, 0, 40, 40).data;
+      for (let i = 0; i < d.length; i += 4) {
+        if (d[i + 3] > 40 && (Math.abs(d[i] - d[i + 1]) > 24 || Math.abs(d[i + 1] - d[i + 2]) > 24)) return true;
+      }
+      return false;
+    } catch (e) { return true; }
+  }
+  if (window.CRP_EMOJI === 'img' || !colourEmoji()) {
+    const s = document.createElement('script');
+    s.src = 'emoji.js';
+    document.head.appendChild(s);
+  }
+})();
 (function () {
   // ------------------------------------------------------------------ token and API
   let token = '';
@@ -33,7 +58,7 @@
     let data = {};
     try { data = await r.json(); } catch (e) { /* empty */ }
     if (r.status === 423) { showLock(); throw new Error('locked'); }
-    if (!r.ok) throw new Error(data.error ? t(data.error) : tf('Hiba (%d)', r.status));
+    if (!r.ok) throw new Error(data.error ? errorText(data.error) : tf('Hiba (%d)', r.status));
     return data;
   }
   function url(path, params) {
@@ -67,6 +92,11 @@
     $('#toasts').appendChild(el);
     setTimeout(() => el.remove(), ms || 2600);
   }
+  /** A message of the back end in the language of the window: all of it, or its beginning when a file name follows. */
+  function errorText(m) {
+    const i = t(m) === m ? m.search(/:\s/) : -1;
+    return i > 0 ? t(m.slice(0, i)) + m.slice(i) : t(m);
+  }
   function fail(e) {
     if (e && e.message !== 'locked') toast(e.message || String(e), 4000);
   }
@@ -94,11 +124,11 @@
       }
       if (it.custom) { el.appendChild(it.custom()); return; }
       const mi = document.createElement('div');
-      mi.className = 'mi' + (it.disabled ? ' disabled' : '') + (it.danger ? ' danger' : '') + (it.primary ? ' primary' : '');
-      mi.tabIndex = -1;
       let chk = '';
       if (it.checked !== undefined) chk = '<span class="chk">' + (it.checked ? icon('check', 18) : '') + '</span>';
       else if (it.icon) chk = '<span class="ico"' + (it.tint ? ' style="--tint:' + it.tint + '"' : '') + '>' + icon(it.icon, 18) + '</span>';
+      mi.className = 'mi' + (it.disabled ? ' disabled' : '') + (it.danger ? ' danger' : '') + (it.primary ? ' primary' : '') + (chk ? '' : ' plain');
+      mi.tabIndex = -1;
       mi.innerHTML = chk + '<span>' + esc(it.label) + '</span>' + (it.key ? '<kbd>' + esc(it.key) + '</kbd>' : '');
       mi.addEventListener('click', ev => { ev.stopPropagation(); closeMenu(); if (it.action) it.action(); });
       el.appendChild(mi);
@@ -191,13 +221,16 @@
   }
 
   // ------------------------------------------------------------------ state
-  const S = {state: null, comics: [], byId: new Map(), libVersion: 0, page: 'library', filter: 'all', openColl: null, statsDays: 7, statsMinutes: false,
+  const S = {state: null, comics: [], byId: new Map(), libVersion: 0, page: 'library', filter: 'all', openColl: null, collQ: '', inCollQ: '', inCollFor: null, statsDays: 7, statsMinutes: false,
     selecting: false, selected: new Set()};
   const setting = (k, def) => {
     const v = S.state && S.state.settings[k];
     return v === undefined || v === null ? def : v;
   };
   const settingBool = (k, def) => { const v = setting(k, null); return v === null ? def : v === 'true' || v === true; };
+  // memory limit (Settings): 0 = automatic, else 500 / 1024 / 2048 MB; memSide = the longest side (px) a page may have in the window
+  const memLimit = () => { const v = Number(setting('memory_limit', 0)); return v > 0 ? v : 0; };
+  const memSide = () => { const l = memLimit(); return l ? Math.round(Math.sqrt(l * 18000)) : 0; };
   async function putSetting(k, v) {
     S.state.settings[k] = String(v);
     try { await api('settings', {[k]: v}); } catch (e) { fail(e); }
@@ -321,8 +354,8 @@
       + '<div class="lv-title">' + esc(tf('%d. szint', L.level)) + '</div>'
       + row('check', t('Elolvasott képregények'), L.read, L.perRead, Math.floor(L.read / L.perRead))
       + row('library_add', t('Hozzáadott képregények'), L.added, L.perAdded, Math.floor(L.added / L.perAdded))
-      + (window.CRP_IOS ? '' : row('quiz', t('Kvízbónusz'), 0, 0, L.quiz))
-      + '<div class="dim lv-rules">' + te('Minden 5 különböző elolvasott és minden 5 hozzáadott képregény +1 szint. Kvíz: 10 pont fölött +1, 15 fölött +2, 20 fölött +3, 25 fölött +4 szint.') + '</div>'
+      + (window.CRP_LIGHT ? '' : row('quiz', t('Kvízbónusz'), 0, 0, L.quiz))
+      + '<div class="dim lv-rules">' + (window.CRP_LIGHT ? te('Minden 5 különböző elolvasott és minden 5 hozzáadott képregény +1 szint.') : te('Minden 5 különböző elolvasott és minden 5 hozzáadott képregény +1 szint. Kvíz: 10 pont fölött +1, 15 fölött +2, 20 fölött +3, 25 fölött +4 szint.')) + '</div>'
       + '</div></div>';
   }
 
@@ -342,7 +375,7 @@
   }
 
   // ------------------------------------------------------------------ navigation
-  const PAGES = ['library', 'collections', 'quiz', 'stats', 'settings'];
+  const PAGES = window.CRP_LIGHT ? ['library', 'collections', 'stats', 'settings'] : ['library', 'collections', 'quiz', 'stats', 'settings'];
   function showPage(p, dir) {
     if (!PAGES.includes(p)) p = 'library';
     if (p !== 'library' && S.selecting) endSelect();
@@ -423,20 +456,36 @@
       const ok = () => { img.classList.add('ok'); const ph = img.previousElementSibling; if (ph) ph.style.display = 'none'; };
       if (img.complete && img.naturalWidth) ok();
       img.addEventListener('load', ok);
-      img.addEventListener('error', () => { const ph = img.previousElementSibling; if (ph) ph.lastChild.textContent = t('Nem olvasható'); });
+      img.addEventListener('error', () => { const ph = img.previousElementSibling; if (ph && !(img.dataset.pdf && window.PDFB)) ph.lastChild.textContent = t('Nem olvasható'); });
     });
   }
   // ------------------------------------------------------------------ covers and long lists on weak computers
-  // Covers load only when they come near the visible part of a list, at most three at once: the back end makes
-  // new ones one or two at a time, and a long queue of cover requests would hold up everything else (opening a
-  // comic, the buttons). While the reader is open no new cover is started. A cover shown once comes from the
-  // browser's memory the next time, straight away.
-  const COVER_MAX = 3;
+  // The back end makes the missing covers by itself, on every core of the processor; the ones that come on the screen are
+  // reported to it (covers/want) and are made first. The pictures are asked for when they come near the visible part of a list,
+  // at most four at once, so that opening a comic or a button never waits behind a long queue. When the screen is complete the
+  // rest of the list follows quietly: scrolling then finds them ready. While the reader is open no new cover is started.
+  // A cover shown once comes from the browser's memory the next time, straight away.
+  const COVER_MAX = 4;
   const coverDone = new Set(), coverQ = [], coverObs = new WeakMap(); // one observer per scrolling list (dialogs come and go)
-  let coverBusy = 0;
+  let coverBusy = 0, coverRest = [], wanted = [], wantTimer = 0;
+  // c.nc: 1 = the cover is not made yet, 2 = the back end cannot make it (a PDF that is more than pictures: drawn here)
   function coverTag(c, attrs) {
-    const u = url('cover', {id: c.id, k: c.cover});
-    return '<img alt="" decoding="async"' + (c.type === 'PDF' ? ' data-pdf="' + c.id + '" data-page="' + (c.coverPage || 0) + '"' : '') + (attrs || '') + (coverDone.has(u) ? ' src="' : ' data-src="') + esc(u) + '">';
+    const u = url('cover', {id: c.id, k: c.cover}), at = window.CRP_IOS && window.CRP_IOS.known(u);     // (iPhone: the cover itself is at hand)
+    return '<img alt="" decoding="async"' + (c.type === 'PDF' ? ' data-pdf="' + c.id + '" data-page="' + (c.coverPage || 0) + '"' : '') + (c.nc ? ' data-nc="' + c.nc + '" data-cid="' + c.id + '"' : '')
+      + (attrs || '') + (at || coverDone.has(u) ? ' src="' : ' data-src="') + esc(at || u) + '">';
+  }
+  function wantCover(img) {
+    if (img.dataset.nc !== '1' || window.CRP_IOS) return;
+    wanted.push(+img.dataset.cid);
+    if (!wantTimer) wantTimer = setTimeout(() => { wantTimer = 0; api('covers/want', {ids: wanted.splice(0)}).catch(() => {}); }, 0);
+  }
+  /** A PDF cover the back end cannot make: drawn here with pdf.js, handed over, then loaded like any other. */
+  function drawCover(img) {
+    if (img._pdfTried || !window.PDFB) return false;
+    img._pdfTried = 1;
+    window.PDFB.cover({id: +img.dataset.pdf, page: +(img.dataset.page || 0), still: () => img.isConnected}, {url, api})
+      .then(done => { if (done === false) img._pdfTried = 0; else { img.src = img.dataset.src + '&p=1'; coverDone.add(img.dataset.src); } }, () => {});
+    return true;
   }
   function watchCovers(imgs, root) {
     imgs = Array.from(imgs).filter(img => img.dataset.src && !img.getAttribute('src') && !img._w);
@@ -447,7 +496,7 @@
       io = new IntersectionObserver(entries => {
         for (const e of entries) {
           const img = e.target;
-          if (e.isIntersecting) { if (img._q !== 1 && img._q !== 2) { img._q = 1; coverQ.push(img); } }
+          if (e.isIntersecting) { if (img._q !== 1 && img._q !== 2) { img._q = 1; coverQ.push(img); wantCover(img); } }
           else if (img._q === 1) img._q = 0; // scrolled away before its turn: skipped
         }
         pumpCovers();
@@ -455,12 +504,21 @@
       coverObs.set(root, io);
     }
     imgs.forEach(img => { img._w = 1; img._io = io; io.observe(img); });
+    if (!memLimit()) coverRest = coverRest.filter(img => img.isConnected && !img._q).concat(imgs);
   }
   function pumpCovers() {
     if ($('#reader').classList.contains('on')) return; // the pages of the open comic come first
-    while (coverBusy < COVER_MAX && coverQ.length) {
-      const img = coverQ.shift();
-      if (img._q !== 1 || !img.isConnected) { if (img._q === 1) img._q = 0; continue; }
+    for (;;) {
+      let img;
+      if (coverQ.length) {
+        if (coverBusy >= COVER_MAX) break;
+        img = coverQ.shift();
+        if (img._q !== 1 || !img.isConnected) { if (img._q === 1) img._q = 0; continue; }
+      } else {  // the screen is complete: the rest of the list, two at a time (PDFs are only drawn when they are needed)
+        if (coverBusy >= 2 || !coverRest.length) break;
+        img = coverRest.shift();
+        if (img._q || !img.isConnected || img.getAttribute('src') || img.dataset.nc === '2') continue;
+      }
       img._q = 2;
       if (img._io) img._io.unobserve(img);
       coverBusy++;
@@ -473,14 +531,8 @@
         pumpCovers();
       };
       img.addEventListener('load', () => fin(true), {once: true});
-      img.addEventListener('error', () => {
-        fin(false);
-        // PDF covers are drawn here (the Windows back end does not decode PDFs)
-        if (img.dataset.pdf && !img._pdfTried && window.PDFB) {
-          img._pdfTried = 1;
-          window.PDFB.cover({id: +img.dataset.pdf, page: +(img.dataset.page || 0)}, {url, api}).then(() => { img.src = img.dataset.src + '&p=1'; }, () => {});
-        }
-      }, {once: true});
+      img.addEventListener('error', () => { fin(false); if (img.dataset.pdf) drawCover(img); }, {once: true});
+      if (img.dataset.nc === '2' && img.dataset.pdf && drawCover(img)) { fin(false); continue; } // (has a queue of its own)
       timer = setTimeout(() => fin(false), 45000); // a very slow cover must not hold its place for ever
       img.src = img.dataset.src;
     }
@@ -537,7 +589,7 @@
   function comicCard(c, context, extraMenu) {
     const el = document.createElement('div');
     el.className = 'card-item' + (S.selected.has(c.id) ? ' sel' : '');
-    el.dataset.id = c.id;
+    el.dataset.id = el.dataset.comic = c.id;
     el.title = c.title + '\n' + (c.folder || c.root ? folderLabel(c) : c.path);
     el.innerHTML = coverHtml(c) + '<div class="t">' + esc(c.title) + '</div><div class="s">' + (c.rating ? '<span class="stars">' + '★'.repeat(c.rating) + '</span>' : '')
       + esc(status(c)) + '</div>';
@@ -700,12 +752,12 @@
       + '<div class="dup-list">' + r.groups.map(g => '<div class="dup"><b>' + esc(g[0].title) + '</b> <span class="dim">' + esc(mb(g[0].size) + ' · ' + tn('%d példány', g.length)) + '</span>'
         + g.map(c => '<div class="dup-row" data-id="' + c.id + '"><span class="p">' + esc(c.path) + (c.finished || c.lastRead ? ' <span class="tag">' + (c.finished ? te('Befejezve') : te('Elkezdve')) + '</span>' : '') + '</span>'
           + '<button class="icon-btn" data-a="reveal" title="' + te('Megnyitás a fájlkezelőben') + '">' + icon('folder_open', 18) + '</button>'
-          + '<button class="icon-btn" data-a="trash" title="' + te('Áthelyezés a Lomtárba') + '">' + icon('delete', 18) + '</button></div>').join('') + '</div>').join('') + '</div>';
+          + '<button class="icon-btn" data-a="trash" title="' + (window.CRP_IOS ? te('Eltávolítás') : te('Áthelyezés a Lomtárba')) + '">' + icon('delete', 18) + '</button></div>').join('') + '</div>').join('') + '</div>';
     $$('.dup-row', body).forEach(row => {
       const id = Number(row.dataset.id);
       row.querySelector('[data-a=reveal]').onclick = () => api('reveal', {id}).catch(fail);
       row.querySelector('[data-a=trash]').onclick = async () => {
-        if (row.parentElement.querySelectorAll('.dup-row:not(.gone)').length < 2) { toast(t('Az utolsó példányt nem teszem a Lomtárba.')); return; }
+        if (row.parentElement.querySelectorAll('.dup-row:not(.gone)').length < 2) { toast(window.CRP_IOS ? t('Az utolsó példány a könyvtárban marad.') : t('Az utolsó példányt nem teszem a Lomtárba.')); return; }
         const path = row.querySelector('.p').firstChild.textContent;
         if (window.CRP_IOS) {
           const c = S.byId.get(id);
@@ -788,13 +840,14 @@
     S.state && S.state.removedCount ? {label: tf('Eltávolított képregények (%d)…', S.state.removedCount), icon: 'refresh', action: restoreDialog} : null,
   ], 0, 0, e.currentTarget));
   async function rescan() {
-    try { await api('rescan', {}); $('#lib-scan').textContent = t('Beolvasás…'); } catch (e) { fail(e); }
+    try { await api('rescan', {}); $('#lib-scan').textContent = t('Beolvasás…'); pingSoon(100); } catch (e) { fail(e); }
   }
   function scanText(code) {
     if (!code) return '';
     if (code === 'scan') return t('Beolvasás…');
     if (code.startsWith('scan:')) return tf('Beolvasás: %s', code.slice(5));
     if (code.startsWith('added:')) return tn('%d új képregény', Number(code.slice(6)));
+    if (code.startsWith('copy:')) return tn('Másolás az eszközre: még %d – addig ne zárd be az alkalmazást', Number(code.slice(5)));      // (iPhone / iPad)
     if (code === 'error') return t('Hiba a beolvasáskor');
     return code;
   }
@@ -961,17 +1014,19 @@
     if (window.CRP_IOS) return openFiles();
     const p = await picker('folder');
     if (!p) return;
-    try { await api('folders/add', {path: p}); toast(t('Mappa hozzáadva – beolvasás…')); showPage('library'); await load(); } catch (e) { fail(e); }
+    try { await api('folders/add', {path: p}); toast(t('Mappa hozzáadva – beolvasás…')); showPage('library'); await load(); pingSoon(50); } catch (e) { fail(e); }
   }
   async function openFiles() {
     if (window.CRP_IOS) {
       const picked = await window.CRP_IOS.pickFiles();
       if (!picked.length) return;
       toast(t('Beolvasás…'), 1500);
+      pingSoon(200);
       try {
         const r = await window.CRP_IOS.add(picked);
         await load();
-        r.failed.forEach(f => toast(t(f.error), 4500));
+        r.failed.forEach(f => toast(errorText(f.error), 4500));
+        r.copied.then(l => { l.forEach(f => toast(errorText(f.error), 4500)); if (l.length) load().catch(fail); });
         const first = S.byId.get(r.ids[0]);
         if (first && r.ids.length === 1) openComic(first, [first]);
       } catch (e) { fail(e); }
@@ -993,38 +1048,88 @@
   function members(k) {
     return k.items.map(id => S.byId.get(id)).filter(Boolean).sort((a, b) => natural.compare(a.title, b.title));
   }
+  // The search box of the page: one element that moves into the head every time the head is built, so a search keeps
+  // its text (and the cursor) while the page is redrawn. In the list it searches the collections, in a collection its comics.
+  let collSearchBox = null, collTimer = 0;
+  function collSearchEl() {
+    if (collSearchBox) return collSearchBox;
+    const box = collSearchBox = document.createElement('label');
+    box.className = 'search';
+    box.id = 'coll-search-box';
+    box.innerHTML = icon('search', 18) + '<input id="coll-search" type="text" autocomplete="off" spellcheck="false">'
+      + '<button class="icon-btn clear" id="coll-search-clear" type="button" style="width:26px;height:26px">' + icon('close', 16) + '</button>';
+    const inp = $('input', box);
+    const set = v => {
+      if (S.openColl) S.inCollQ = v; else S.collQ = v;
+      box.classList.toggle('filled', !!v);
+      clearTimeout(collTimer);
+      collTimer = setTimeout(() => renderCollections('search'), 120);
+    };
+    inp.addEventListener('input', () => set(inp.value));
+    $('button', box).addEventListener('click', e => { e.preventDefault(); inp.value = ''; set(''); inp.focus(); });
+    inp.addEventListener('keydown', e => {
+      if (e.key !== 'Escape') return;
+      e.stopPropagation(); // the first Esc only clears / leaves the search, it does not close the collection
+      if (inp.value) { e.preventDefault(); inp.value = ''; set(''); } else inp.blur();
+    });
+    return box;
+  }
+  function placeCollSearch(head, placeholder, value, any) {
+    const box = collSearchEl(), inp = $('input', box), had = document.activeElement === inp;
+    const sp = $('.spacer', head);
+    if (sp) sp.after(box); else head.appendChild(box);
+    inp.placeholder = placeholder;
+    inp.title = placeholder;
+    $('button', box).title = t('Törlés');
+    if (inp.value !== value) inp.value = value;
+    box.classList.toggle('filled', !!value);
+    box.style.display = any ? '' : 'none';
+    if (had) { inp.focus({preventScroll: true}); const n = inp.value.length; try { inp.setSelectionRange(n, n); } catch (e) { /* not a text field in this browser */ } }
+  }
+  const noMatch = () => '<div class="empty" style="height:100%"><div class="box">' + icon('search', 48) + '<h2>' + te('Nincs találat') + '</h2><div class="dim">' + te('Próbálj más keresést.') + '</div></div></div>';
   function renderCollections(fresh) {
+    let searching = fresh === 'search';
+    if (searching && !$(S.openColl ? '#coll-sub' : '#coll-count')) searching = false; // the head of the other level is still there: build it
     const head = $('#coll-head'), box = $('#coll-scroll');
-    const keep = fresh === true ? 0 : box.scrollTop, keepCount = fresh === true ? 0 : (box._made ? box._made() : 0);
+    const still = fresh === true || searching;
+    const keep = still ? 0 : box.scrollTop, keepCount = still ? 0 : (box._made ? box._made() : 0);
     const colls = S.state.collections.slice().sort((a, b) => natural.compare(a.name, b.name));
+    if (S.openColl !== S.inCollFor) { S.inCollFor = S.openColl; S.inCollQ = ''; } // a search inside one collection ends with it
     if (S.openColl) {
       const k = colls.find(x => x.id === S.openColl);
       if (!k) { S.openColl = null; return renderCollections(true); }
-      const ms = members(k), done = ms.filter(c => c.finished).length;
-      head.innerHTML = '<button class="icon-btn" id="coll-back" title="' + te('Vissza (Esc)') + '">' + icon('back') + '</button>'
-        + '<div><h1>' + esc(k.name) + '</h1><div class="dim">' + esc(tn('%d képregény', ms.length) + ' · ' + tn('%d befejezve', done) + (k.auto ? ' · ' + t('automatikus') : '')) + '</div>'
-        + (k.missing ? '<div class="missing">⚠ ' + esc(tf('Hiányzó részek: %s', k.missing)) + '</div>' : '') + '</div>'
-        + '<div class="spacer"></div><button class="btn" id="coll-add">' + icon('library_add', 18) + te('Képregények hozzáadása') + '</button>'
-        + '<button class="icon-btn" id="coll-rename" title="' + te('Átnevezés') + '">' + icon('edit') + '</button>'
-        + '<button class="icon-btn" id="coll-delete" title="' + te('Gyűjtemény törlése') + '">' + icon('delete') + '</button>'
-        + '<button class="btn primary" id="coll-read">' + icon('play', 18) + te('Olvasás') + '</button>';
-      $('#coll-back').onclick = () => { S.openColl = null; renderCollections(true); };
-      $('#coll-add').onclick = () => addToCollection(k);
-      $('#coll-rename').onclick = async () => {
-        const n = await ask(t('Átnevezés'), t('Új név:'), k.name);
-        if (n && n.trim()) { await api('collections/rename', {id: k.id, name: n.trim()}).catch(fail); await load(); }
-      };
-      $('#coll-delete').onclick = async () => {
-        if (await confirmBox(t('Gyűjtemény törlése'), tf('Törlöd a(z) „%s” gyűjteményt? A képregények a könyvtárban maradnak.', k.name) + (k.auto ? '\n' + t('Ez az automatikus gyűjtemény nem jön létre újra.') : ''), t('Törlés'), true)) {
-          await api('collections/delete', {id: k.id}).catch(fail); S.openColl = null; await load();
-        }
-      };
-      $('#coll-read').onclick = () => {
-        const next = ms.filter(isStarted).sort((a, b) => b.lastRead - a.lastRead)[0] || ms.find(c => !c.finished) || ms[0];
-        if (next) openComic(next, ms);
-      };
+      const all = members(k), done = all.filter(c => c.finished).length;
+      const q = fold(S.inCollQ.trim());
+      const ms = q ? all.filter(c => fold(c.title).includes(q) || fold(c.folder).includes(q)) : all;
+      const sub = (q ? ms.length + ' / ' : '') + tn('%d képregény', all.length) + ' · ' + tn('%d befejezve', done) + (k.auto ? ' · ' + t('automatikus') : '');
+      if (searching) $('#coll-sub').textContent = sub;
+      else {
+        head.innerHTML = '<button class="icon-btn" id="coll-back" title="' + te('Vissza (Esc)') + '">' + icon('back') + '</button>'
+          + '<div><h1>' + esc(k.name) + '</h1><div class="dim" id="coll-sub">' + esc(sub) + '</div>'
+          + (k.missing ? '<div class="missing">⚠ ' + esc(tf('Hiányzó részek: %s', k.missing)) + '</div>' : '') + '</div>'
+          + '<div class="spacer"></div><button class="btn" id="coll-add">' + icon('library_add', 18) + te('Képregények hozzáadása') + '</button>'
+          + '<button class="icon-btn" id="coll-rename" title="' + te('Átnevezés') + '">' + icon('edit') + '</button>'
+          + '<button class="icon-btn" id="coll-delete" title="' + te('Gyűjtemény törlése') + '">' + icon('delete') + '</button>'
+          + '<button class="btn primary" id="coll-read">' + icon('play', 18) + te('Olvasás') + '</button>';
+        placeCollSearch(head, t('Keresés cím vagy mappa szerint'), S.inCollQ, all.length > 0);
+        $('#coll-back').onclick = () => { S.openColl = null; renderCollections(true); };
+        $('#coll-add').onclick = () => addToCollection(k);
+        $('#coll-rename').onclick = async () => {
+          const n = await ask(t('Átnevezés'), t('Új név:'), k.name);
+          if (n && n.trim()) { await api('collections/rename', {id: k.id, name: n.trim()}).catch(fail); await load(); }
+        };
+        $('#coll-delete').onclick = async () => {
+          if (await confirmBox(t('Gyűjtemény törlése'), tf('Törlöd a(z) „%s” gyűjteményt? A képregények a könyvtárban maradnak.', k.name) + (k.auto ? '\n' + t('Ez az automatikus gyűjtemény nem jön létre újra.') : ''), t('Törlés'), true)) {
+            await api('collections/delete', {id: k.id}).catch(fail); S.openColl = null; await load();
+          }
+        };
+        $('#coll-read').onclick = () => {
+          const next = all.filter(isStarted).sort((a, b) => b.lastRead - a.lastRead)[0] || all.find(c => !c.finished) || all[0];
+          if (next) openComic(next, all);
+        };
+      }
       resetList(box);
-      if (!ms.length) {
+      if (!all.length) {
         box.innerHTML = '<div class="empty"><div class="box">' + icon('collections', 48) + '<div class="dim" style="white-space:pre-line">'
           + te('Ez a gyűjtemény üres.\n\nA + gombbal a könyvtárból adhatsz hozzá képregényeket.') + '</div>'
           + '<button class="btn primary" id="coll-add2">' + icon('library_add', 18) + te('Képregények hozzáadása') + '</button></div></div>';
@@ -1032,26 +1137,36 @@
         $('#coll-read').style.display = 'none';
         return;
       }
+      if (!ms.length) { box.innerHTML = noMatch(); return; }
       sliced(box, [{items: ms}], c => comicCard(c, () => ms, [{label: t('Kivétel ebből a gyűjteményből'), icon: 'remove_circle', action: async () => {
         await api('collections/set', {id: k.id, comic: c.id, in: false}).catch(fail); await load();
       }}]), keepCount);
       box.scrollTop = keep;
       return;
     }
-    head.innerHTML = '<h1>' + te('Gyűjtemények') + '</h1><span class="count">' + (colls.length ? esc(tn('%d gyűjtemény', colls.length)) : '') + '</span><div class="spacer"></div>'
-      + '<button class="btn primary" id="coll-new">' + icon('add', 18) + te('Új gyűjtemény') + '</button>';
-    $('#coll-new').onclick = async () => {
-      const n = await ask(t('Új gyűjtemény'), t('Az új gyűjtemény neve:'), '');
-      if (n && n.trim()) { await api('collections/create', {name: n.trim()}).catch(fail); await load(); }
-    };
+    // a collection is found by its name or by the title of a comic in it
+    const q = fold(S.collQ.trim());
+    const shown = q ? colls.filter(k => fold(k.name).includes(q) || k.items.some(id => { const c = S.byId.get(id); return c && fold(c.title).includes(q); })) : colls;
+    const count = colls.length ? (q ? shown.length + ' / ' : '') + tn('%d gyűjtemény', colls.length) : '';
+    if (searching) $('#coll-count').textContent = count;
+    else {
+      head.innerHTML = '<h1>' + te('Gyűjtemények') + '</h1><span class="count" id="coll-count">' + esc(count) + '</span><div class="spacer"></div>'
+        + '<button class="btn primary" id="coll-new">' + icon('add', 18) + te('Új gyűjtemény') + '</button>';
+      placeCollSearch(head, t('Keresés a gyűjtemények között…'), S.collQ, colls.length > 0);
+      $('#coll-new').onclick = async () => {
+        const n = await ask(t('Új gyűjtemény'), t('Az új gyűjtemény neve:'), '');
+        if (n && n.trim()) { await api('collections/create', {name: n.trim()}).catch(fail); await load(); }
+      };
+    }
     resetList(box);
+    if (colls.length && !shown.length) { box.innerHTML = noMatch(); return; }
     if (!colls.length) {
       box.innerHTML = tipCard(te('Itt jelennek meg a gyűjteményeid. Ha több hasonló nevű képregényed van (pl. „Batman Court of Owls 1” és „2”), automatikusan gyűjtemény készül belőlük.')
         + '<br>' + te('Saját gyűjteményhez: jobb kattintás (vagy hosszú érintés) egy képregényen → Gyűjtemények…'));
       fillIcons(box);
       return;
     }
-    sliced(box, [{items: colls, cls: 'coll-grid'}], k => {
+    sliced(box, [{items: shown, cls: 'coll-grid'}], k => {
       const ms = members(k), done = ms.filter(c => c.finished).length;
       const el = document.createElement('div');
       el.className = 'coll';
@@ -1266,18 +1381,6 @@
     });
   }
 
-  // ------------------------------------------------------------------ comic quiz
-  const Q = {run: null, total: 0, swaps: 0, swapAt: 0, streak: 0, bestBefore: 0, cur: null, picked: new Set(), answered: false, inRun: false, timer: null};
-  const quizFast = () => settingBool('quiz_fast', true);
-  const Levels = {quizBonus: n => n > 25 ? 4 : n > 20 ? 3 : n > 15 ? 2 : n > 10 ? 1 : 0}; // as util/Levels.java
-  const quizAnim = () => !quizFast();
-  const quizBest = () => Number(setting('quiz_best', 0)) || 0;
-  // question topics (Settings): null = all
-  const QUIZ_TOPICS = [['marvel', 'Marvel'], ['dc', 'DC'], ['manga', N_('Manga')], ['europe', N_('Európai képregények')], ['other', N_('Egyéb (Disney, újságcsíkok, általános)')]];
-  const quizTopics = () => {
-    const v = String(setting('quiz_topics', '') || '').split(',').filter(x => QUIZ_TOPICS.some(y => y[0] === x));
-    return v.length ? v : QUIZ_TOPICS.map(x => x[0]);
-  };
   // a comic starburst: 14 spikes, slightly uneven like a hand-drawn one
   const BURST = (() => {
     const p = [];
@@ -1291,6 +1394,18 @@
     return '<span class="qz-burst ' + (cls || '') + '"' + (style ? ' style="' + style + '"' : '') + '><svg viewBox="0 0 100 100" aria-hidden="true"><polygon class="sh" points="' + BURST
       + '" transform="translate(5 5)"/><polygon points="' + BURST + '" style="fill:' + fill + '"/></svg><b>' + inner + '</b></span>';
   }
+  // ------------------------------------------------------------------ comic quiz
+  const Q = {run: null, total: 0, swaps: 0, swapAt: 0, streak: 0, bestBefore: 0, cur: null, picked: new Set(), answered: false, inRun: false, timer: null};
+  const quizFast = () => settingBool('quiz_fast', true);
+  const Levels = {quizBonus: n => n > 25 ? 4 : n > 20 ? 3 : n > 15 ? 2 : n > 10 ? 1 : 0}; // as util/Levels.java
+  const quizAnim = () => !quizFast();
+  const quizBest = () => Number(setting('quiz_best', 0)) || 0;
+  // question topics (Settings): null = all
+  const QUIZ_TOPICS = [['marvel', 'Marvel'], ['dc', 'DC'], ['manga', N_('Manga')], ['europe', N_('Európai képregények')], ['other', N_('Egyéb (Disney, újságcsíkok, általános)')]];
+  const quizTopics = () => {
+    const v = String(setting('quiz_topics', '') || '').split(',').filter(x => QUIZ_TOPICS.some(y => y[0] === x));
+    return v.length ? v : QUIZ_TOPICS.map(x => x[0]);
+  };
   function quizHead() {
     $('#quiz-count').textContent = tf('Rekord: %d', quizBest()) + (Q.total ? '  ·  ' + tn('%d kérdés', Q.total) : '');
   }
@@ -1303,7 +1418,7 @@
   }
   function renderQuiz() {
     quizHead();
-    if (Q.inRun) return;
+    if (Q.inRun || D.on || (W.on && !W.done)) return;            // the game goes on where it was left
     quizStart();
   }
   // the three games of the quiz tab
@@ -1340,14 +1455,14 @@
     clearTimeout(Q.timer);
     Q.inRun = false; D.on = false; W.on = false;
     const fast = quizFast();
-    const card = (id, emoji, title, desc, tag) => '<button class="qz-mode" data-mode="' + id + '"><span class="em">' + emoji + '</span><span class="mb"><span class="mt">' + esc(title)
+    const card = (id, emoji, title, desc, tag) => '<button class="qz-mode' + (emoji ? '' : ' plain') + '" data-mode="' + id + '">' + (emoji ? '<span class="em">' + emoji + '</span>' : '') + '<span class="mb"><span class="mt">' + esc(title)
       + '</span><span class="md">' + esc(desc) + '</span><span class="qz-tag">' + esc(tag) + '</span></span></button>';
     const el = quizSwap('<div class="qz-start"><div class="qz-hero">' + burst('var(--accent)', 'big', icon('quiz')) + '</div>'
       + '<h2 class="qz-logo">' + te('Képregény-kvíz') + '</h2>'
       + '<div class="qz-modes">'
       + card('classic', '🏆', t('Klasszikus'), t('Hány képregényes kérdésre tudsz egymás után jól válaszolni? Minden kérdéshez 4 válasz tartozik, ebből 1 a jó. Egy rossz válasz, és kezdheted elölről!'), '🏆 ' + tf('Rekord: %d', quizBest()))
       + card('daily', '📅', t('Napi kihívás'), t('Minden nap 10 új kérdés, mindenkinek ugyanaz. Naponta egyszer játszható.'), '…')
-      + card('who', '🕵️', t('Ki vagyok én?'), t('Találd ki a titkos szereplőt a 100 közül: minden tippnél látod, miben egyezik a keresettel.'), '…')
+      + card('who', '', t('Ki vagyok én?'), t('Találd ki a titkos szereplőt a 100 közül: minden tippnél látod, miben egyezik a keresettel.'), '…')
       + '</div><div class="qz-row"><button class="qz-toggle' + (fast ? ' on' : '') + '" id="qz-fast" role="switch" aria-checked="' + fast + '"><i></i>⚡ ' + te('Gyors mód (animációk nélkül)') + '</button></div>'
       + '<div class="dim qz-keys">' + te('Billentyűk: 1 – klasszikus, 2 – napi kihívás, 3 – Ki vagyok én?') + '</div></div>');
     $$('.qz-mode', el).forEach(b => b.onclick = () => quizMode(b.dataset.mode));
@@ -1441,8 +1556,8 @@
       + '<h2 class="qz-logo">' + te('Ki vagyok én?') + '</h2>'
       + '<div class="qz-cap"><p>' + te('Egy titkos szereplőt kell kitalálnod a 100 közül. Tippelj egy szereplőre: megmutatom, miben egyezik a keresettel (zöld), miben nem (piros).') + '</p>'
       + '<p class="sub">' + te('Ami már kiderült, az felül is látszik. Minél kevesebb tipp kell, annál több a pont.') + '</p></div>'
-      + '<button class="qz-go" id="who-go"><span class="pl">' + icon('play') + '</span><span class="tx">' + te('Kezdés') + '</span></button>'
-      + '<button class="qz-go back" id="who-back"><span class="pl">' + icon('back') + '</span><span class="tx">' + te('Vissza') + '</span></button></div>');
+      + '<button class="qz-go" id="who-go"><span class="tx">' + te('Kezdés') + '</span></button>'
+      + '<button class="qz-go back" id="who-back"><span class="tx">' + te('Vissza') + '</span></button></div>');
     $('#who-go', el).onclick = whoNew;
     $('#who-back', el).onclick = quizStart;
   }
@@ -1513,8 +1628,8 @@
     const end = !W.done ? '<div class="who-bar"><button class="qz-swap" id="who-give">🏳️ ' + te('Feladom') + '</button></div>'
       : '<div class="who-end ' + (W.won ? 'won' : 'lost') + '"><b>' + (W.won ? '🎉 ' + esc(tf('Eltaláltad! Tippek: %d', W.g.length)) + ' · ' + esc(tn('%d pont', whoScore(W.g.length)))
         : '🏳️ ' + esc(tf('A keresett szereplő: %s', tgt.name))) + '</b>'
-        + '<button class="qz-go" id="who-again"><span class="pl">' + icon('refresh') + '</span><span class="tx">' + te('Újra') + '</span></button>'
-        + '<button class="qz-go back" id="who-back"><span class="pl">' + icon('back') + '</span><span class="tx">' + te('Vissza') + '</span></button></div>';
+        + '<button class="qz-go" id="who-again"><span class="tx">' + te('Újra') + '</span></button>'
+        + '<button class="qz-go back" id="who-back"><span class="tx">' + te('Vissza') + '</span></button></div>';
     const el = quizSwap(quizMenuBtn() + '<div class="qz-top"><span class="qz-tag">🕵️ ' + esc(tf('Tippek: %d', W.g.length)) + '</span><span class="spacer"></span>'
       + '<span class="qz-tag">🏆 ' + esc(tf('Rekord: %d', W.bestBefore)) + '</span></div>'
       + '<div class="qz-label">' + te('Kitalált tulajdonságok') + '</div>' + found + end + pick + table + (W.g.length > 0 ? pick : ''));
@@ -1706,6 +1821,7 @@
     else if (k === 's') { e.preventDefault(); quizSwapQuestion(); }
   }, true);
 
+
   // ------------------------------------------------------------------ statistics page
   function duration(sec) {
     const m = Math.floor(sec / 60);
@@ -1719,10 +1835,16 @@
     if (I18N.lang === 'hu') return ['V', 'H', 'K', 'Sze', 'Cs', 'P', 'Szo'][d.getDay()];
     return d.toLocaleDateString(I18N.locale, {weekday: 'short'}).replace(/\.$/, '');
   }
+  let statsTurn = 0;
+  /** Waits until the page that slides in has arrived. */
+  async function slideDone() {
+    const el = $('.page.on'), l = el && el.getAnimations ? el.getAnimations() : [];
+    await Promise.race([Promise.all(l.map(x => x.finished.catch(() => {}))), new Promise(r => setTimeout(r, 400))]);
+  }
   async function renderStats() {
-    const box = $('#stats-scroll');
+    const box = $('#stats-scroll'), turn = ++statsTurn;
     let s;
-    try { s = await api('stats?days=' + S.statsDays); S.level = await api('level'); } catch (e) { fail(e); return; }
+    try { const r = await Promise.all([api('stats?days=' + S.statsDays), api('level')]); s = r[0]; S.level = r[1]; } catch (e) { fail(e); return; }
     if (!S.badges) await checkBadges();
     const name = setting('profile_name', '');
     const v = S.statsMinutes ? s.chartSeconds.map(x => Math.round(x / 60)) : s.chartPages;
@@ -1738,19 +1860,24 @@
     });
     chart += '</div>';
     const tile = (ic, val, label) => '<div class="tile">' + icon(ic) + '<div class="v">' + esc(val) + '</div><div class="l">' + esc(label) + '</div></div>';
-    box.innerHTML = '<div class="panel profile"><div class="avatar">' + esc(name ? name[0].toUpperCase() : '?') + '</div>'
+    let html = '<div class="panel profile"><div class="avatar">' + esc(name ? name[0].toUpperCase() : '?') + '</div>'
       + '<div style="flex:1"><div class="name">' + esc(name ? tf('Szia, %s!', name) : t('Olvasó')) + '</div><div class="dim">' + esc(name ? tn('Napi sorozat: %d nap', s.streak) : t('Adj meg egy nevet a profilodhoz')) + '</div></div>'
       + '<button class="btn" id="st-name">' + icon('edit', 18) + te('Név módosítása') + '</button></div>'
       + levelPanel(S.level)
-      + badgesPanel(S.badges, S.badgeGroups)
       + '<div class="chips" id="st-days"><button class="chip" data-d="7">' + te('Utolsó 7 nap') + '</button><button class="chip" data-d="30">' + te('Utolsó 30 nap') + '</button><button class="chip" data-d="0">' + te('Mindig') + '</button></div>'
       + '<div class="tiles">' + tile('book', I18N.num(s.pages), t('elolvasott oldal')) + tile('timer', duration(s.seconds), t('olvasási idő')) + tile('check', s.finished, t('befejezett képregény'))
       + tile('library', s.comics, t('olvasott képregény')) + tile('fire', tn('%d nap', s.streak), t('jelenlegi sorozat')) + tile('star', tn('%d nap', s.bestStreak), t('leghosszabb sorozat')) + '</div>'
       + '<div class="panel"><div class="head-row" style="margin-bottom:6px"><h3 style="margin:0">' + (S.statsDays === 7 ? te('Az elmúlt 7 nap') : te('Az elmúlt 30 nap')) + '</h3><div class="spacer"></div>'
       + '<div class="chips"><button class="chip' + (S.statsMinutes ? '' : ' on') + '" id="st-pg">' + te('Oldalak') + '</button><button class="chip' + (S.statsMinutes ? ' on' : '') + '" id="st-min">' + te('Percek') + '</button></div></div>' + chart + '</div>'
       + '<div class="panel"><h3>' + te('Legtöbbet olvasott') + '</h3><div id="st-top">' + (s.top.length ? s.top.map((x, i) =>
-        '<div class="top-row" data-id="' + x.id + '"><span class="n">' + (i + 1) + '.</span><span class="tt">' + esc(x.title) + '</span><span class="dim">' + esc(duration(x.seconds) + ' · ' + tn('%d oldal', x.pages)) + '</span></div>').join('')
+        '<div class="top-row" data-id="' + x.id + '" data-comic="' + x.id + '"><span class="n">' + (i + 1) + '.</span><span class="tt">' + esc(x.title) + '</span><span class="dim">' + esc(duration(x.seconds) + ' · ' + tn('%d oldal', x.pages)) + '</span></div>').join('')
         : '<div class="dim">' + te('Még nincs olvasási adat ebben az időszakban.') + '</div>') + '</div></div>';
+    html += badgesPanel(S.badges, S.badgeGroups);  // the last thing: nobody has to scroll past them
+    if (box._html === html) return;                 // nothing is new: nothing to do for the browser while the page slides in
+    if (box._html) await slideDone();
+    if (turn !== statsTurn) return;
+    box._html = html;
+    box.innerHTML = html;
     $$('.bd-group', box).forEach(d => d.addEventListener('toggle', () => { S.badgeOpen[d.dataset.g] = d.open; }));
     $$('#st-days .chip', box).forEach(b => {
       b.classList.toggle('on', Number(b.dataset.d) === S.statsDays);
@@ -1771,6 +1898,25 @@
     const sw = (key, def) => '<label class="switch"><input type="checkbox" data-key="' + key + '"' + (settingBool(key, def) ? ' checked' : '') + '><span></span></label>';
     const sel = (key, def, opts) => '<select data-key="' + key + '">' + opts.map(o => '<option value="' + o[0] + '"' + (setting(key, def) === o[0] ? ' selected' : '') + '>' + esc(o[1]) + '</option>').join('') + '</select>';
     const row = (title, desc, ctl) => '<div class="row"><div class="txt">' + esc(title) + (desc ? '<small>' + esc(desc) + '</small>' : '') + '</div>' + ctl + '</div>';
+    if (S.state.cacheSize !== undefined) S.cacheSize = S.state.cacheSize;
+    const cacheMb = () => S.cacheSize === undefined ? '…' : (S.cacheSize / 1048576).toFixed(1);
+    const MEM_NAMES = {'500': '500 MB', '1024': '1 GB', '2048': '2 GB'};
+    // Memory limit: a row of buttons, "Ki" (off) first, and a line that says plainly whether the limit is on
+    const memRow = () => {
+      const cur = String(memLimit()), on = cur !== '0';
+      const names = Object.assign({'0': t('Ki')}, MEM_NAMES);
+      const desc = window.CRP_IOS
+        ? t('Ennyi memóriát használhat az oldal a képekre és a tárakra; a hatalmas oldalakat kisebb felbontásban jeleníti meg. Nem kemény korlát: a Safari alapmemóriája nem számít bele.')
+        : t('Ennyi memóriát használhat a program a képekre, borítókra és tárakra; a hatalmas oldalakat kisebb felbontásban jeleníti meg. Nem kemény korlát: a böngészőablak alapmemóriája nem számít bele, és az ablakra a program újraindítása után vonatkozik.');
+      const state = on
+        ? tf('Be van kapcsolva: %s. A program kevesebb memóriát használ, de lassabban tölti be a borítókat és a képregényeket.', names[cur] || cur)
+        : t('Ki van kapcsolva: nincs korlát, a program a leggyorsabb módon dolgozik.');
+      return '<div class="row mem"><div class="txt">' + te('Memóriakorlát') + '<small>' + esc(desc) + '</small>'
+        + '<small class="memstate ' + (on ? 'on' : 'off') + '" id="set-memstate">' + (on ? '⚠ ' : '✔ ') + esc(state) + '</small></div>'
+        + '<div class="mem-ctl"><div class="chips" id="set-mem">'
+        + ['0', '500', '1024', '2048'].map(v => '<button class="chip' + (v === cur ? ' on' : '') + (v === '0' ? ' memoff' : '') + '" data-mem="' + v + '">' + esc(names[v]) + '</button>').join('')
+        + '</div>' + (on ? '<button class="btn" id="set-memoff">' + icon('close', 18) + te('Korlát kikapcsolása') + '</button>' : '') + '</div></div>';
+    };
     const th = setting('theme', 'dark'), pat = setting('pattern', 'dots');
     const sizes = {dots: [96, 96], popart: [160, 160], masks: [176, 176]};
     const pats = [['none', t('Nincs')], ['dots', t('Rácspontok')], ['popart', t('Pop-art pöttyök')], ['masks', t('Álarcok')]];
@@ -1785,7 +1931,8 @@
     const keyRows = Keys.defs.map(d => [Keys.labels(d[0]) || '—', Keys.title(d)]);
     const fixedRows = [[t('Ctrl + görgő, csippentés'), t('Nagyítás az egér/ujjak alatt')], [t('Dupla kattintás / koppintás'), t('Nagyítás oda; panelnézetben egész oldal ↔ panel')],
       [t('Húzás, pöccintés'), t('Lapozás; nagyításnál a kép mozgatása')], [t('Ctrl + görgő (könyvtár)'), t('Borítóméret')]];
-    const langOpts = [['system', t('A számítógép nyelve')]].concat(I18N.LANGS.map(l => [l[0], l[1]]));
+    const ios = !!window.CRP_IOS;                                // (iPhone, iPad: no folders and no recycle bin there)
+    const langOpts = [['system', ios ? t('A készülék nyelve') : t('A számítógép nyelve')]].concat(I18N.LANGS.map(l => [l[0], l[1]]));
     box.innerHTML = ''
       + '<div class="panel"><h3>' + te('Megjelenés') + '</h3>'
       + row(t('Nyelv · Language'), null, sel('language', 'system', langOpts))
@@ -1798,16 +1945,14 @@
       + row(t('Oldal igazítása'), null, sel('fit', 'screen', [['screen', t('Az ablakhoz (egész oldal)')], ['width', t('Szélességhez')], ['height', t('Magassághoz')], ['original', t('Eredeti méret')]]))
       + row(t('Két oldal egymás mellett'), t('Automatikusan: ha az ablak szélesebb, mint amilyen magas'), sel('double', 'auto', [['auto', t('Automatikusan')], ['always', t('Mindig')], ['off', t('Soha')]]))
       + row(t('Borító külön oldalon'), t('Két oldalas nézetben a borító egyedül áll'), sw('cover_alone', true))
-      + row(t('Panelenkénti olvasás'), t('Panelről panelre lapoz, ráközelítve (automatikus felismerés)'), sw('panels', false))
+      + row(t('Panelenkénti olvasás'), t('Panelről panelre lapoz, ráközelítve. Ahol nem ismeri fel a paneleket, a teljes oldalt mutatja.'), sw('panels', false))
       + row(t('Panelen kívüli rész elsötétítése'), null, sw('panel_dim', true))
       + row(t('Margók levágása'), t('Az üres fehér/fekete szélek eltüntetése'), sw('crop', false))
       + row(t('Lapozó nyilak a képernyőn'), t('Nagy nyilak az oldal két szélén'), sel('arrows', 'auto', [['auto', t('A menüvel együtt')], ['always', t('Mindig látszanak')], ['never', t('Soha')]]))
       + row(t('Lapozás kattintással / koppintással'), t('Az oldal bal/jobb szélén lapoz, középen a menüt mutatja'), sw('click_turn', true))
-      + (window.CRP_IOS ? '' : (''
       + row(t('Gyors mód (animációk nélkül)'), t('Szinte azonnal jön a következő kérdés (kikapcsolva: animációkkal)'), sw('quiz_fast', true))
       + row(t('Kérdések témái'), t('Kapcsold ki, amiből nem kérsz kérdést'), '<div class="chips" id="set-topics">'
         + QUIZ_TOPICS.map(x => '<button class="chip' + (quizTopics().includes(x[0]) ? ' on' : '') + '" data-t="' + x[0] + '">' + te(x[1]) + '</button>').join('') + '</div>')
-      ))
       + row(t('Kilépés húzással az első oldalon'), t('A képregény első oldalán visszafelé húzva visszajutsz a könyvtárba'), sw('swipe_exit', true))
       + row(t('Gyűjtemény bezárása húzással'), t('Érintőképernyőn a gyűjteményben oldalra húzva visszalépsz'), sw('swipe_back', true))
       + row(t('Nagyítás megtartása lapozáskor'), t('Lapozás után is ugyanakkora nagyítás marad (L)'), sw('zoom_lock', false))
@@ -1816,26 +1961,30 @@
       + row(t('Hézag az oldalak között'), t('Függőleges (webtoon) módban'), sw('webtoon_gap', false))
       + row(t('A végén a következő képregény felajánlása'), null, sw('next_prompt', true))
       + '</div>'
-      + '<div class="panel"><h3>' + te('Könyvtár') + '</h3>' + folders
+      + '<div class="panel"><h3>' + te('Könyvtár') + '</h3>' + (ios ? '' : folders)
       + '<div style="display:flex;gap:8px;margin:10px 0 4px;flex-wrap:wrap"><button class="btn" id="set-addf">' + icon('folder', 18) + te(window.CRP_IOS ? 'Fájlok megnyitása…' : 'Mappa hozzáadása…') + '</button>'
       + '<button class="btn" id="set-rescan">' + icon('refresh', 18) + te('Újraolvasás most') + '</button>'
       + '<button class="btn" id="set-remove">' + icon('delete', 18) + te('Képregények eltávolítása…') + '</button></div>'
-      + row(t('Eltávolított képregények'), S.state.removedCount ? tn('%d képregény – a mappák újraolvasásakor sem kerülnek vissza', S.state.removedCount) : t('Nincs eltávolított képregény'),
-        '<button class="btn" id="set-restore"' + (S.state.removedCount ? '' : ' disabled') + '>' + icon('refresh', 18) + te('Visszaállítás…') + '</button>')
-      + row(t('Ismétlődő képregények'), t('Ugyanaz a képregény több mappában is megvan: megkeresi, és a fölösleges példányokat a Lomtárba teheted.'),
+      + (ios ? '' : row(t('Eltávolított képregények'), S.state.removedCount ? tn('%d képregény – a mappák újraolvasásakor sem kerülnek vissza', S.state.removedCount) : t('Nincs eltávolított képregény'),
+        '<button class="btn" id="set-restore"' + (S.state.removedCount ? '' : ' disabled') + '>' + icon('refresh', 18) + te('Visszaállítás…') + '</button>'))
+      + row(t('Ismétlődő képregények'), ios ? t('Ugyanaz a képregény többször is megvan: megkeresi, és a fölösleges példányokat eltávolíthatod.')
+        : t('Ugyanaz a képregény több mappában is megvan: megkeresi, és a fölösleges példányokat a Lomtárba teheted.'),
         '<button class="btn" id="set-dups">' + icon('copy', 18) + te('Keresés…') + '</button>')
       + row(t('Automatikus gyűjtemények'), t('Hasonló nevű képregényekből (pl. „Saga 1”, „Saga 2”)'), sw('auto_collections', true))
       + row(t('Gyűjtemény egyetlen képregényből is'), t('Akkor is, ha egy sorozatból csak egy képregényed van'), sw('auto_collections_single', true))
-      + row(t('Mappák újraolvasása induláskor'), null, sw('scan_on_start', true))
+      + (ios ? '' : row(t('Mappák újraolvasása induláskor'), null, sw('scan_on_start', true)))
       + row(t('Borítók újragenerálása'), null, '<button class="btn" id="set-covers">' + icon('refresh', 18) + te('Újragenerálás') + '</button>')
-      + row(t('Gyorsítótár'), tf('%s MB (borítók, kicsomagolt archívumok)', (S.state.cacheSize / 1048576).toFixed(1)), '<button class="btn" id="set-cache">' + icon('delete', 18) + te('Törlés') + '</button>')
+      + row(t('Gyorsítótár'), tf('%s MB (borítók, kicsomagolt archívumok)', cacheMb()), '<button class="btn" id="set-cache">' + icon('delete', 18) + te('Törlés') + '</button>')
+      + '</div>'
+      + '<div class="panel"><h3>' + te('Teljesítmény') + '</h3>'
+      + memRow()
       + '</div>'
       + '<div class="panel"><h3>' + te('Adatok és biztonság') + '</h3>'
       + row(t('Előzmények átvitele'), t('Telefon és gép között: hol tartasz, befejezett és kedvenc képregények, könyvjelzők, értékelések, szint és kitűzők. Mentsd fájlba, vidd át (pendrive, kábel), és töltsd be a másikon.'),
         '<div class="btns"><button class="btn" id="set-hexp">' + icon('upload', 18) + te('Mentés fájlba…') + '</button><button class="btn" id="set-himp">' + icon('download', 18) + te('Betöltés fájlból…') + '</button></div>')
       + row(t('Statisztika nullázása'), t('Az összes olvasási idő és oldalszám törlése'), '<button class="btn danger" id="set-reset">' + icon('delete', 18) + te('Nullázás') + '</button>')
       + row(t('PIN-kód indításkor'), t('Az alkalmazás csak a PIN megadása után nyílik meg'), '<button class="btn" id="set-pin">' + icon('lock', 18) + (S.state.pin ? te('Kikapcsolás / módosítás') : te('Bekapcsolás')) + '</button>')
-      + row(t('Adatvédelem'), t('Nem csatlakozik az internethez; a képregényeidet csak olvassa, sosem módosítja.') + ' ' + t('Fájlt csak akkor tesz a Lomtárba, ha az ismétlődő képregényeknél kéred.'), '')
+      + row(t('Adatvédelem'), t('Nem csatlakozik az internethez; a képregényeidet csak olvassa, sosem módosítja.') + (ios ? '' : ' ' + t('Fájlt csak akkor tesz a Lomtárba, ha az ismétlődő képregényeknél kéred.')), '')
       + row(S.state.portable ? t('Hordozható mód') : t('Adatok helye'), (S.state.portable ? t('A könyvtár, a beállítások és a gyorsítótár a program mappájában vannak:') + ' ' : '') + S.state.dataDir, '')
       + '</div>'
       + '<div class="panel"><h3>' + te('Billentyűparancsok') + '</h3>'
@@ -1859,6 +2008,14 @@
       await putSetting(s.dataset.key, s.value);
       if (s.dataset.key === 'language') await changeLanguage(s.value);
     });
+    const setMem = async v => {
+      await putSetting('memory_limit', v);
+      toast(v === '0' ? t('Memóriakorlát: ki') : tf('Memóriakorlát: %s', MEM_NAMES[v] || v));
+      renderSettings();
+    };
+    $$('#set-mem .chip', box).forEach(b => b.onclick = () => { if (!b.classList.contains('on')) setMem(b.dataset.mem); });
+    const memOff = $('#set-memoff', box);
+    if (memOff) memOff.onclick = () => setMem('0');
     $$('[data-rm]', box).forEach(b => b.onclick = async () => {
       if (await confirmBox(t('Mappa eltávolítása'), t('Eltávolítod ezt a mappát a könyvtárból?') + '\n' + b.dataset.rm + '\n' + t('A fájlok a helyükön maradnak.'), t('Eltávolítás'), true)) {
         await api('folders/remove', {path: b.dataset.rm}).catch(fail); await load(); renderSettings();
@@ -1876,8 +2033,14 @@
     $('#set-keys').onclick = () => Keys.editor(() => { keyTitles(); renderSettings(); });
     $('#set-rescan').onclick = rescan;
     $('#set-remove').onclick = () => startSelect();
-    $('#set-restore').onclick = restoreDialog;
+    if (!ios) $('#set-restore').onclick = restoreDialog;
     $('#set-covers').onclick = async () => { await api('covers/regen', {}).catch(fail); toast(t('A borítók újragenerálódnak')); await load(); };
+    // the size of the cache is counted only here (many small files), after the page is shown
+    if (S.state.cacheSize === undefined) api('cachesize').then(r => {
+      S.cacheSize = r.size;
+      const small = $('#set-cache') && $('#set-cache').closest('.row').querySelector('small');
+      if (small) small.textContent = tf('%s MB (borítók, kicsomagolt archívumok)', cacheMb());
+    }).catch(() => {});
     $('#set-cache').onclick = async () => { await api('cache/clear', {}).catch(fail); toast(t('Gyorsítótár törölve')); await load(); renderSettings(); };
     $('#set-reset').onclick = async () => {
       if (await confirmBox(t('Statisztika nullázása'), t('Biztosan törlöd az összes olvasási statisztikát? Ez nem vonható vissza.'), t('Nullázás'), true)) {
@@ -1912,18 +2075,25 @@
       } catch (e) { fail(e); }
     };
     $('#set-help').onclick = showTour;
-    $('#set-lic').onclick = () => dialog(t('Licencek'), '<div style="white-space:pre-line;line-height:1.55">'
-      + esc(t('Comic Reader Pro – saját fejlesztés; az ikon és a háttérminták saját rajzok.') + '\n\n' + t('Felhasznált nyílt forrású összetevők:') + '\n'
-        + '• Apache PDFBox, FontBox, Commons Logging (PDF) – Apache License 2.0\n• TwelveMonkeys ImageIO (WebP, CMYK JPEG) – BSD 3-Clause\n'
-        + '• XZ for Java (LZMA/XZ) – 0BSD\n• junrar (RAR) – ' + t('UnRAR licenc: az UnRAR forráskód szabadon felhasználható RAR archívumok kezelésére, de nem használható a RAR (WinRAR) tömörítési algoritmus újraalkotására, illetve RAR-kompatibilis archiváló program fejlesztésére. Minden jog Alexander Roshalé.') + '\n'
-        + '• Material Icons – Apache License 2.0\n• Inter – SIL Open Font License 1.1\n• OpenJDK – GPLv2 + Classpath Exception\n\n'
-        + t('A teljes licencszövegek a programmal kapott README.txt fájl végén találhatók.')) + '</div>', [{label: t('Bezárás'), primary: true}]);
+    $('#set-lic').onclick = () => {
+      // the components that really are inside this version (the full licence texts are in README.txt)
+      const parts = window.CRP_IOS
+        ? ['JSZip (ZIP, EPUB) – MIT', 'UnRAR (RAR) – UnRAR licence', 'libarchive.js and libarchive (7z, TAR) – MIT, BSD 2-Clause', 'pdf.js (PDF) – Apache License 2.0']
+        : ['UnRAR (RAR) – UnRAR licence', 'libarchive (7z, TAR) – BSD 2-Clause', 'libdeflate (ZIP, PNG) – MIT', 'libwebp (WebP) – BSD 3-Clause', 'libjpeg-turbo (JPEG) – BSD 3-Clause, IJG, zlib', 'xz / liblzma – public domain',
+          'bzip2 – bzip2 licence', 'zlib – zlib licence', 'pdf.js (PDF) – Apache License 2.0', 'nlohmann/json – MIT', 'stb_image – public domain / MIT'];
+      parts.push('Material Icons – Apache License 2.0', 'Inter – SIL Open Font License 1.1');
+      dialog(t('Licencek'), '<div style="white-space:pre-line;line-height:1.55">'
+        + esc(t('Comic Reader Pro – saját fejlesztés; az ikon és a háttérminták saját rajzok.') + '\n\n' + t('Felhasznált nyílt forrású összetevők:') + '\n'
+          + parts.map(x => '• ' + x).join('\n') + '\n\n'
+          + t('A teljes licencszövegek a programmal kapott README.txt fájl végén találhatók.')) + '</div>', [{label: t('Bezárás'), primary: true}]);
+    };
   }
 
   async function changeLanguage(v) {
     await I18N.load(v);
     Q.run = null; // the questions come in the new language from the next game
-    Q.inRun = false;
+    Q.inRun = D.on = W.on = false;
+    $('#quiz-scroll').textContent = '';
     natural = collator();
     I18N.apply(document);
     keyTitles();
@@ -2009,14 +2179,15 @@
   function renderAll() {
     if (!S.state) return;
     stale.library = stale.collections = true;
-    if (started) renderVisible();
+    if (started) renderVisible(true);
   }
-  function renderVisible() {
+  /** again: the page is on the screen already, only the library has changed. */
+  function renderVisible(again) {
     if (!S.state) return;
     const p = S.page;
     if (p === 'library' && stale.library) { stale.library = false; renderLibrary(); }
     else if (p === 'collections' && stale.collections) { stale.collections = false; renderCollections(); }
-    else if (p === 'quiz') renderQuiz();
+    else if (p === 'quiz') { if (!again || !$('#quiz-scroll').firstElementChild) renderQuiz(); }        // (nothing of it depends on the library; a result would be gone)
     else if (p === 'stats') renderStats();
     else if (p === 'settings') renderSettings();
   }
@@ -2029,9 +2200,12 @@
     // the changeable commands (Settings → Keyboard shortcuts); single keys are left to text fields
     if (cmd && !(typing && !e.ctrlKey && !e.metaKey && !e.altKey && !/^F\d+$/.test(e.key))) {
       e.preventDefault();
-      const tab = {'a.library': 0, 'a.collections': 1, 'a.quiz': 2, 'a.stats': 3, 'a.settings': 4}[cmd];
-      if (tab !== undefined) showPage(PAGES[tab]);
-      else if (cmd === 'a.search') { showPage('library'); $('#lib-search').focus(); }
+      const pg = {'a.library': 'library', 'a.collections': 'collections', 'a.quiz': 'quiz', 'a.stats': 'stats', 'a.settings': 'settings'}[cmd];
+      if (pg) { if (PAGES.includes(pg)) showPage(pg); }
+      else if (cmd === 'a.search') {
+        const cs = S.page === 'collections' && $('#coll-search');
+        if (cs && cs.offsetParent) { cs.focus(); cs.select(); } else { showPage('library'); $('#lib-search').focus(); }
+      }
       else if (cmd === 'a.open') openFiles();
       else if (cmd === 'a.rescan') rescan();
       else if (cmd === 'a.help') showTour();
@@ -2079,16 +2253,25 @@
   });
 
   // ------------------------------------------------------------------ heartbeat: library changes, files opened from outside
-  let reloadTimer = null;
+  // Every two seconds; while comics are being found or covers are being made much more often, so new comics show up at once.
+  let reloadTimer = null, quickPing = null, updateTold = false;
+  function pingSoon(ms) { clearTimeout(quickPing); quickPing = setTimeout(ping, ms); }
   async function ping() {
     try {
       const p = await api('ping');
       if (p.locked) showLock();
-      $('#lib-scan').textContent = scanText(p.scanMessage);
+      $('#lib-scan').textContent = scanText(p.scanMessage) || (p.covers > 3 ? tn('Borítók készítése: még %d', p.covers) : '');
       if (p.library !== S.libVersion && !($('#reader').classList.contains('on'))) {
         clearTimeout(reloadTimer);
-        reloadTimer = setTimeout(() => load().catch(fail), 250);
+        reloadTimer = setTimeout(() => load().catch(fail), 20);
         S.libVersion = p.library;
+      }
+      if (p.scanning) pingSoon(150);
+      else if (p.covers > 0) pingSoon(500);
+      if (p.lost) toast(tn('%d képregény kikerült a könyvtárból, mert az alkalmazást a másolása közben zárták be. Add hozzá újra!', p.lost), 7000);
+      if (p.updated && !updateTold && !p.scanning && !$('#reader').classList.contains('on') && !$('.backdrop')) {      // (iPhone / iPad)
+        updateTold = true;
+        confirmBox(t('Új változat'), t('Megérkezett az alkalmazás új változata. Újraindítsam most? (Ha nem, a következő indításkor vált át rá.)'), t('Újraindítás')).then(ok => { if (ok) location.reload(); });
       }
       if (p.open && p.open.length) {
         await load();
@@ -2104,7 +2287,7 @@
 
   // helpers for the reader
   window.App = {api, url, icon, fillIcons, toast, fail, menu, closeMenu, dialog, ask, confirmBox, onContext, esc, $, $$,
-    setting, settingBool, putSetting, load, folderContext, state: S, duration,
+    setting, settingBool, putSetting, load, folderContext, state: S, duration, memLimit, memSide,
     showLibrary: () => { renderAll(); }, updateComic: (id, ch) => { const c = S.byId.get(id); if (c) Object.assign(c, ch); }};
 
   // ------------------------------------------------------------------ start
@@ -2117,6 +2300,8 @@
     setupLibrary();
     showPage(setting('last_page', 'library'));
     ping();
+    // the statistics are made in a quiet moment: when their page slides in, it is ready
+    setTimeout(() => { if (S.page !== 'stats' && !document.body.classList.contains('reading')) renderStats(); }, 3500);
     if (setting('language', null) === null) setTimeout(chooseLanguageFirst, 300);
     else if (!settingBool('help_seen', false)) setTimeout(showTour, 350);
   }

@@ -5,9 +5,8 @@ body { padding-left: env(safe-area-inset-left); padding-right: env(safe-area-ins
 #reader .bar.bottom { padding-bottom: env(safe-area-inset-bottom); }
 #main .head { padding-top: calc(env(safe-area-inset-top)); }
 #nav { padding-bottom: env(safe-area-inset-bottom); }
-/* no quiz in this version, no folders to rescan, no full screen button (the app already is full screen) */
-#nav button[data-page="quiz"], #page-quiz, #lib-rescan, #set-rescan, #r-full { display: none !important; }
-.lv-rules, [data-a="reveal"] { display: none !important; }
+/* no folders to rescan, no full screen button (the app already is full screen) */
+#lib-rescan, #set-rescan, #r-full, [data-a="reveal"] { display: none !important; }
 /* phones: the navigation becomes a bar at the bottom */
 @media (max-width: 640px) {
   #app { flex-direction: column-reverse; }
